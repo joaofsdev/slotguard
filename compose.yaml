@@ -1,0 +1,31 @@
+# Local development infrastructure.
+# Started automatically by spring-boot-docker-compose when running with the "dev" profile
+# (./mvnw spring-boot:run), or manually with: docker compose up -d
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: slotguard
+      POSTGRES_USER: slotguard
+      POSTGRES_PASSWORD: slotguard # local-only credential, never used outside this file
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672" # management UI: http://localhost:15672 (guest/guest)
+
+  otel-lgtm:
+    # OTLP collector + Tempo (traces) + Grafana, all in one container
+    image: grafana/otel-lgtm
+    ports:
+      - "3000:3000" # Grafana: http://localhost:3000
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP (default endpoint of the OpenTelemetry Java agent)
+
+volumes:
+  postgres-data:

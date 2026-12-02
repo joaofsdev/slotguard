@@ -1,0 +1,7 @@
+spring:
+  docker:
+    compose:
+      enabled: true
+      file: compose.yaml
+      # Keep containers running between application restarts (faster dev loop).
+      lifecycle-management: start-only
