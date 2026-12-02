@@ -19,21 +19,36 @@ class OfferingTest {
 
     @Test
     void shouldCreateActiveOfferingWithPriceNormalizedToTwoDecimals() {
-        Offering offering = Offering.create(PROVIDER, "  Pilates  ", 50, new BigDecimal("80"), NOW);
+        Offering offering = Offering.create(PROVIDER, "  Pilates  ", 45, new BigDecimal("80"), NOW);
 
         assertThat(offering.isActive()).isTrue();
         assertThat(offering.name()).isEqualTo("Pilates");
-        assertThat(offering.duration()).isEqualTo(Duration.ofMinutes(50));
+        assertThat(offering.duration()).isEqualTo(Duration.ofMinutes(45));
         assertThat(offering.price()).isEqualTo(new BigDecimal("80.00"));
         assertThat(offering.createdAt()).isEqualTo(NOW);
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, -15, 721})
+    @ValueSource(ints = {0, -15, 735})
     void shouldRejectDurationOutsideAllowedRange(int minutes) {
         assertThatThrownBy(() -> Offering.create(PROVIDER, "Pilates", minutes, BigDecimal.TEN, NOW))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessageContaining("Duration");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 10, 50, 61})
+    void shouldRejectDurationThatIsNotAMultipleOf15Minutes(int minutes) {
+        assertThatThrownBy(() -> Offering.create(PROVIDER, "Pilates", minutes, BigDecimal.TEN, NOW))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("multiple of 15");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {15, 30, 90, 720})
+    void shouldAcceptDurationsOnThe15MinuteGrid(int minutes) {
+        assertThat(Offering.create(PROVIDER, "Pilates", minutes, BigDecimal.TEN, NOW).durationMinutes())
+                .isEqualTo(minutes);
     }
 
     @ParameterizedTest

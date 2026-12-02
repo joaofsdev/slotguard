@@ -2,6 +2,7 @@ package com.joaofsdev.scheduling.provider.adapter.in.web;
 
 import static com.joaofsdev.scheduling.support.TestTokens.asCustomer;
 import static com.joaofsdev.scheduling.support.TestTokens.asProvider;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -18,6 +19,7 @@ import com.joaofsdev.scheduling.support.IntegrationTest;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -99,6 +101,27 @@ class OfferingApiIntegrationTest extends IntegrationTest {
                 .andExpect(jsonPath("$.type").value("urn:slotguard:problem:validation-error"))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.errors", hasSize(3)));
+    }
+
+    @Test
+    void shouldReturn422WhenDurationIsNotAMultipleOf15Minutes() throws Exception {
+        createOffering(providerId, """
+                {"name": "Pilates", "durationMinutes": 50, "price": 80}
+                """)
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value("urn:slotguard:problem:invalid-offering-duration"));
+    }
+
+    /** offering_duration_step_ck keeps the rule even for writes that skip the domain. */
+    @Test
+    void databaseRejectsDurationOffTheGridWrittenDirectly() {
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO offering (id, provider_id, name, duration_minutes, price, created_at)
+                VALUES (?, ?, 'Pilates', 50, 80.00, now())
+                """, UUID.randomUUID(), providerId))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("offering_duration_step_ck");
     }
 
     @Test

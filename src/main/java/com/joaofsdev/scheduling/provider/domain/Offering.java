@@ -17,6 +17,12 @@ import java.util.UUID;
 public final class Offering {
 
     static final int MAX_DURATION_MINUTES = 720;
+    /**
+     * Durations are whole multiples of the booking grid (slotguard.booking.slot-step, 15 min), so
+     * back-to-back bookings fill a window exactly: a 50-minute session would leave a 10-minute hole
+     * before the next 15-minute start that nobody could book.
+     */
+    static final int DURATION_STEP_MINUTES = 15;
     static final int MAX_NAME_LENGTH = 120;
     static final int PRICE_SCALE = 2;
 
@@ -53,9 +59,11 @@ public final class Offering {
             throw new BusinessRuleException("invalid-offering-name",
                     "Name must have between 1 and " + MAX_NAME_LENGTH + " characters");
         }
-        if (durationMinutes <= 0 || durationMinutes > MAX_DURATION_MINUTES) {
+        if (durationMinutes <= 0 || durationMinutes > MAX_DURATION_MINUTES
+                || durationMinutes % DURATION_STEP_MINUTES != 0) {
             throw new BusinessRuleException("invalid-offering-duration",
-                    "Duration must be between 1 and " + MAX_DURATION_MINUTES + " minutes");
+                    "Duration must be a multiple of %d minutes, between %d and %d"
+                            .formatted(DURATION_STEP_MINUTES, DURATION_STEP_MINUTES, MAX_DURATION_MINUTES));
         }
         if (price == null || price.signum() < 0 || price.scale() > PRICE_SCALE) {
             throw new BusinessRuleException("invalid-offering-price",

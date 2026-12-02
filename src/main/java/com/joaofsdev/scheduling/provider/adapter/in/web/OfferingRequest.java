@@ -16,8 +16,8 @@ record OfferingRequest(
         @Schema(example = "Personal training session")
         String name,
 
-        @NotNull @Min(1) @Max(720)
-        @Schema(example = "60")
+        @NotNull @Min(15) @Max(720)
+        @Schema(example = "60", description = "Multiple of 15 minutes (422 invalid-offering-duration otherwise)")
         Integer durationMinutes,
 
         @NotNull @DecimalMin("0.00") @Digits(integer = 10, fraction = 2)
