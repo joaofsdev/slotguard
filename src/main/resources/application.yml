@@ -12,10 +12,9 @@ spring:
     open-in-view: false # no lazy loading from controllers: each transaction ends in the use case
     hibernate:
       ddl-auto: validate # Flyway owns the schema; Hibernate only checks the mapping matches it
-    properties:
-      hibernate:
-        jdbc:
-          time_zone: UTC
+    # No hibernate.jdbc.time_zone on purpose. Instants already go to timestamptz as UTC (Hibernate 6
+    # default), and that setting would also shift LocalTime columns (availability windows) by the
+    # JVM's offset, storing 12:00 for a 09:00 window on a UTC-3 server.
 
 slotguard:
   security:

@@ -1,6 +1,7 @@
 package com.joaofsdev.scheduling.provider.adapter.in.web;
 
 import static com.joaofsdev.scheduling.support.TestTokens.asProvider;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -100,6 +101,22 @@ class AvailabilityApiIntegrationTest extends IntegrationTest {
                 """)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value("windows[0].dayOfWeek"));
+    }
+
+    /**
+     * Regression test: the window must be stored exactly as sent (09:00 stays 09:00), whatever the
+     * JVM's default time zone. A Hibernate time-zone setting once shifted it by the JVM offset;
+     * the API round trip hid it because reading shifted it back.
+     */
+    @Test
+    void shouldStoreWindowTimesExactlyAsSent() throws Exception {
+        replace("""
+                {"windows": [{"dayOfWeek": "MONDAY", "start": "09:00", "end": "12:00"}]}
+                """).andExpect(status().isOk());
+
+        String stored = jdbc.queryForObject(
+                "SELECT start_time::text || '-' || end_time::text FROM weekly_availability", String.class);
+        assertThat(stored).isEqualTo("09:00:00-12:00:00");
     }
 
     /** The exclusion constraint is the real guarantee: it holds even if the domain check is bypassed. */
