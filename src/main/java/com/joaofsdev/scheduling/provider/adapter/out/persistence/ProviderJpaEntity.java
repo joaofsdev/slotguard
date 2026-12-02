@@ -32,6 +32,15 @@ class ProviderJpaEntity {
         // required by JPA
     }
 
+    static ProviderJpaEntity fromDomain(Provider provider) {
+        ProviderJpaEntity entity = new ProviderJpaEntity();
+        entity.id = provider.id();
+        entity.name = provider.name();
+        entity.timeZone = provider.timeZone().getId();
+        entity.slug = provider.slug();
+        return entity;
+    }
+
     Provider toDomain() {
         return new Provider(id, name, ZoneId.of(timeZone), slug);
     }

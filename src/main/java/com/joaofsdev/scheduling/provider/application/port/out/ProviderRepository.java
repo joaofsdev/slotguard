@@ -13,4 +13,7 @@ public interface ProviderRepository {
      * Used to serialize writes that replace a whole set of the provider's rows.
      */
     Optional<Provider> findByIdForUpdate(UUID id);
+
+    /** Stores a new provider. Throws ConflictException("slug-already-taken") if the slug is in use. */
+    void insert(Provider provider);
 }
