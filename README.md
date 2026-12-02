@@ -19,6 +19,7 @@ cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32
 
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Health: http://localhost:8080/actuator/health
+- RabbitMQ management (queues, dead letter queue): http://localhost:15672 (guest/guest)
 
 ## Bookings
 
@@ -173,6 +174,57 @@ Other choices:
 - *Retry on deadlock* instead of the lock would still pay 1 s per deadlock while holding connections.
 - *Optimistic locking* cannot help: the conflicting booking is a *new* row, there is no existing
   version to compare.
+
+## Reliable messaging: outbox, relay and an idempotent consumer
+
+When a booking is confirmed or cancelled, the customer gets a notification. It must not be lost,
+must not be sent twice, and must never announce a booking that was rolled back.
+
+```mermaid
+flowchart LR
+    subgraph TX["one database transaction (POST /bookings)"]
+        B["INSERT booking"] --> O["INSERT outbox_event"]
+    end
+    O -. after commit .-> R["Outbox relay<br/>every 1 s, FOR UPDATE SKIP LOCKED"]
+    R -- "publish, wait for confirm" --> X(["slotguard.events<br/>topic exchange"])
+    R -- "ack → published_at" --> O
+    X -- "booking.*" --> Q[["notification.booking-events"]]
+    Q --> C["Consumer: INSERT processed_message<br/>ON CONFLICT DO NOTHING → send → notification_log"]
+    C -- "failed 4 times" --> D[["notification.booking-events.dlq"]]
+```
+
+- **Transactional outbox** ([ADR 0002](docs/adr/0002-transactional-outbox.md)). The booking and an
+  `outbox_event` row commit together; nothing is sent to RabbitMQ inside that transaction. Publishing
+  before the commit could announce a booking that is then rolled back; publishing after it loses the
+  event if the process dies or the broker is down. A booking succeeds even when RabbitMQ is down: the
+  event waits in the table (tested by cutting the broker connection with Toxiproxy).
+- **Relay.** Every second it locks up to 50 pending rows with `FOR UPDATE SKIP LOCKED`, publishes
+  each one with publisher confirms (message id = outbox id), and sets `published_at` only for the
+  events the broker acknowledged and routed. Why this is safe with several app instances: the row
+  lock, held until the relay commits, keeps every other relay off those rows, and `SKIP LOCKED`
+  makes the others take the next rows instead of waiting. 4 relays in parallel on 200 events publish
+  200 messages, each row attempted once; without the lock, 800.
+- **At-least-once delivery.** If the relay dies after the broker's ack but before its commit, the
+  event is published again; RabbitMQ also redelivers anything not acknowledged. So the consumer is
+  idempotent ([ADR 0003](docs/adr/0003-idempotent-consumer-retry-and-dlq.md)): in one transaction it
+  inserts the message id into `processed_message` with `ON CONFLICT DO NOTHING`; no row inserted
+  means a duplicate, acknowledged and ignored. 10 simultaneous deliveries of one message → 1
+  notification.
+- **Retry and dead letter queue.** A failing message is retried 4 times (waits 1 s, 2 s, 4 s), then
+  rejected into `notification.booking-events.dlq` for a person to inspect.
+- **No personal data in events.** Payloads carry ids and times. The consumer asks the auth module for
+  the e-mail address when it sends.
+- **The external effect is not transactional, and this is the risk that remains.** The e-mail is
+  sent inside the consumer's transaction (sent after the commit, a failure would lose it). If the
+  e-mail goes out and the commit then fails, the redelivered message sends it again. The Resend
+  sender passes the message id as `Idempotency-Key`, so Resend drops that copy; a provider without
+  idempotency keys could deliver a duplicate. A rare duplicate is preferred over a lost confirmation.
+- **Not guaranteed: ordering.** Events are published oldest first, but one that fails can be
+  overtaken by a later one. **Not implemented yet:** deleting old published outbox rows and old
+  `processed_message` rows.
+
+The default `NotificationSender` only writes a log line (ids, never the address). Real e-mail:
+`SLOTGUARD_NOTIFICATION_SENDER=resend` and `RESEND_API_KEY`.
 
 ## Authentication
 

@@ -31,7 +31,8 @@ com.joaofsdev.scheduling
 │       ├── in/web/      controllers + request/response records
 │       └── out/…        persistence (JPA entities stay package-private here), messaging…
 └── shared/              error (domain exceptions), web (ProblemDetail advice), time (Clock),
-                         security, config. shared depends on no module.
+                         security, config, persistence, paging, messaging (exchanges),
+                         outbox (OutboxWriter, OutboxRelay). shared depends on no module.
 ```
 
 Rules enforced by `ArchitectureTest`:
@@ -69,7 +70,13 @@ Rules enforced by `ArchitectureTest`:
 - Uniqueness: never "check, then insert". Insert with `saveAndFlush` in the persistence adapter and
   translate the specific constraint with `ConstraintViolations.isViolationOf(ex, "<constraint_name>")`.
 - Slow work (BCrypt, network calls) stays outside DB transactions; use `TransactionTemplate` when a
-  use case needs both (see `AuthService`).
+  use case needs both (see `AuthService`). Two deliberate exceptions: the outbox relay publishes while
+  holding its row locks (ADR 0002) and the notification consumer sends inside its transaction (ADR 0003).
+- Events: a use case calls its module's event port (e.g. `BookingEventPublisher`); the adapter writes
+  the outbox with `OutboxWriter` (`Propagation.MANDATORY`). Never publish to RabbitMQ inside a business
+  transaction. Payloads: ids and times only, no personal data. Event type = routing key (`booking.confirmed`).
+- Consumers are idempotent: `processed_message` insert with `ON CONFLICT DO NOTHING` in the same
+  transaction as the work; failures are retried 4 times, then go to the module's DLQ.
 - Secrets: only from env vars (`JWT_SECRET`). Tests use the fixed test key in `application-test.yml`
   and `AuthApi.PASSWORD`. Never log passwords, tokens or token hashes.
 - Aggregates reference each other by id (no `@ManyToOne`). IDs are UUIDs generated in the domain.
@@ -106,6 +113,10 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
   (`support.ParallelRequests`; `BookingConcurrencyIntegrationTest`: 50 HTTP requests, exactly one 201,
   `@RepeatedTest(5)` because races do not fail every time). Run a new concurrency test 20 times once
   before trusting it.
+- RabbitMQ runs in Testcontainers behind Toxiproxy: `broker.cut()` / `broker.restore()` simulate an
+  outage. Queues are purged before each test. The scheduled relay is OFF in tests: call
+  `OutboxRelay.publishPending()` yourself, and use `Eventually.within(...)` for consumer results.
+  `ScheduledRelayIntegrationTest` turns it on in its own context.
 - `DoubleBookingExperimentTest` is opt-in (`-Dslotguard.experiments=true`), so `verify` reports it as
   2 skipped tests. It produces the README's numbers; do not make it part of the normal build.
 - `TestTokens.asProvider(id)` / `asCustomer(id)` authenticate MockMvc requests without a real token.
@@ -115,5 +126,5 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 
 ## Milestones
 
-M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ · M5 observability · M6 deploy + numbers.
+M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability · M6 deploy + numbers.
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
