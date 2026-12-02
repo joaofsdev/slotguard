@@ -2,6 +2,8 @@ package com.joaofsdev.scheduling.notification.adapter.out.persistence;
 
 import com.joaofsdev.scheduling.notification.application.port.out.NotificationLog;
 import com.joaofsdev.scheduling.notification.domain.BookingNotification;
+import com.joaofsdev.scheduling.notification.domain.NotificationType;
+import com.joaofsdev.scheduling.shared.persistence.AdvisoryLockNamespaces;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -15,6 +17,31 @@ class JdbcNotificationLog implements NotificationLog {
 
     JdbcNotificationLog(JdbcClient jdbc) {
         this.jdbc = jdbc;
+    }
+
+    /**
+     * Same pattern as the booking insert (ADR 0001): a transaction-scoped advisory lock, two-key
+     * form, released at commit or rollback. The timeout is longer than the slowest send (2 s connect +
+     * 5 s read), so a waiting delivery normally gets the lock; past it, 55P03 fails the attempt and the
+     * listener retries it.
+     */
+    @Override
+    public void lockBooking(UUID bookingId) {
+        jdbc.sql("SET LOCAL lock_timeout = '10s'").update();
+        jdbc.sql("SELECT 1 FROM pg_advisory_xact_lock(:namespace, hashtext(CAST(:bookingId AS text)))")
+                .param("namespace", AdvisoryLockNamespaces.BOOKING_NOTIFICATION)
+                .param("bookingId", bookingId)
+                .query(Integer.class)
+                .single();
+    }
+
+    @Override
+    public boolean wasSent(UUID bookingId, NotificationType type) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM notification_log WHERE booking_id = :bookingId AND type = :type)")
+                .param("bookingId", bookingId)
+                .param("type", type.name())
+                .query(Boolean.class)
+                .single();
     }
 
     @Override

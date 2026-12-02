@@ -6,6 +6,7 @@ import com.joaofsdev.scheduling.notification.application.port.out.NotificationLo
 import com.joaofsdev.scheduling.notification.application.port.out.NotificationSender;
 import com.joaofsdev.scheduling.notification.application.port.out.ProcessedMessages;
 import com.joaofsdev.scheduling.notification.domain.BookingNotification;
+import com.joaofsdev.scheduling.notification.domain.NotificationType;
 import com.joaofsdev.scheduling.shared.error.ResourceNotFoundException;
 import java.time.Clock;
 import java.time.Instant;
@@ -16,10 +17,20 @@ import org.springframework.transaction.annotation.Transactional;
  * The idempotent consumer. Everything happens in one transaction:
  *
  * <ol>
+ *   <li>Lock the booking's notifications (advisory lock, waits at most 10 s).</li>
  *   <li>INSERT the message id into processed_message (ON CONFLICT DO NOTHING). No row inserted means
  *       the message was already handled: return DUPLICATE, the listener acks it, nothing is sent.</li>
+ *   <li>A confirmation of a booking whose cancellation was already sent is OUTDATED: skipped, but
+ *       still marked processed.</li>
  *   <li>Send the notification, then record it in notification_log.</li>
  * </ol>
+ *
+ * <p>Why step 3 needs step 1. Events of one booking can arrive out of order (ADR 0002): two relays
+ * publish in parallel, or a confirmation comes back from the dead letter queue after the
+ * cancellation. Checking notification_log alone is "check, then act": a confirmation handled while
+ * the cancellation is still being sent (not yet committed) would not see it, and the customer would
+ * get "confirmed" after "cancelled". With the lock, the confirmation waits for that transaction to
+ * end and then sees its row. Different bookings never wait for each other.
  *
  * If sending fails, the exception rolls back step 1 too, so the retried delivery is not mistaken for
  * a duplicate. Two deliveries of the same message at the same moment: the second INSERT waits for
@@ -52,8 +63,13 @@ public class BookingNotificationService implements HandleBookingEventUseCase {
     @Transactional
     public Outcome handle(BookingEventReceived event) {
         Instant now = clock.instant();
+        notificationLog.lockBooking(event.bookingId());
         if (!processedMessages.markProcessed(event.messageId(), now)) {
             return Outcome.DUPLICATE;
+        }
+        if (event.type() == NotificationType.BOOKING_CONFIRMED
+                && notificationLog.wasSent(event.bookingId(), NotificationType.BOOKING_CANCELLED)) {
+            return Outcome.OUTDATED; // CANCELLED is final: never confirm after it
         }
         String email = contacts.emailOf(event.customerId())
                 .orElseThrow(() -> new ResourceNotFoundException("Customer", event.customerId()));

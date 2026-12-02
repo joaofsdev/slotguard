@@ -8,8 +8,9 @@ import java.util.UUID;
 public interface HandleBookingEventUseCase {
 
     /**
-     * Notifies the customer, unless this message was already handled: the same message can be
-     * delivered more than once and must produce one notification.
+     * Notifies the customer, unless this message was already handled (the same message can be
+     * delivered more than once and must produce one notification), or unless it is outdated (events
+     * can arrive out of order, and a confirmation must not follow the cancellation).
      */
     Outcome handle(BookingEventReceived event);
 
@@ -18,5 +19,11 @@ public interface HandleBookingEventUseCase {
                                 Instant startAt, ZoneId providerTimeZone) {
     }
 
-    enum Outcome { SENT, DUPLICATE }
+    enum Outcome {
+        SENT,
+        /** This message was already handled. */
+        DUPLICATE,
+        /** An older event that arrived too late: a confirmation after the booking's cancellation was sent. */
+        OUTDATED
+    }
 }

@@ -14,6 +14,9 @@ public final class AdvisoryLockNamespaces {
     /** Booking inserts of one provider; key = hashtext(provider_id::text). See ADR 0001. */
     public static final int BOOKING_INSERT = 1;
 
+    /** Notifications of one booking; key = hashtext(booking_id::text). See BookingNotificationService. */
+    public static final int BOOKING_NOTIFICATION = 2;
+
     private AdvisoryLockNamespaces() {
     }
 }

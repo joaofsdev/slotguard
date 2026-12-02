@@ -50,8 +50,12 @@ class BookingEventListener {
         Payload payload = objectMapper.readValue(message.getBody(), Payload.class);
         Outcome outcome = useCase.handle(new BookingEventReceived(messageId, type, payload.bookingId(),
                 payload.customerId(), payload.startAt(), ZoneId.of(payload.providerTimeZone())));
-        if (outcome == Outcome.DUPLICATE) {
-            log.info("Message {} was already handled; acknowledged without notifying again", messageId);
+        switch (outcome) {
+            case DUPLICATE -> log.info("Message {} was already handled; acknowledged without notifying again",
+                    messageId);
+            case OUTDATED -> log.info("Message {} is a confirmation of booking {}, which was already cancelled; "
+                    + "acknowledged without notifying", messageId, payload.bookingId());
+            case SENT -> { }
         }
     }
 
