@@ -1,24 +1,20 @@
 package com.joaofsdev.scheduling.booking;
 
+import static com.joaofsdev.scheduling.support.ParallelRequests.countByStatus;
+import static com.joaofsdev.scheduling.support.ParallelRequests.postJson;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.joaofsdev.scheduling.support.IntegrationTest;
+import com.joaofsdev.scheduling.support.ParallelRequests;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.DayOfWeek;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -28,7 +24,7 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Every request passes every Java-side check (the slot is free when each one looks), so if the
  * guarantee depended on Java code more than one would succeed. Only the database's exclusion
- * constraint can let exactly one through.
+ * constraint can let exactly one through. DoubleBookingExperimentTest shows what happens without it.
  */
 class BookingConcurrencyIntegrationTest extends IntegrationTest {
 
@@ -36,7 +32,7 @@ class BookingConcurrencyIntegrationTest extends IntegrationTest {
     private static final String TUESDAY_10_00 = "2030-01-08T13:00:00Z"; // 10:00 in America/Sao_Paulo
     private static final String TUESDAY_10_30 = "2030-01-08T13:30:00Z";
 
-    private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+    private final ParallelRequests http = new ParallelRequests();
 
     private UUID providerId;
     private UUID offeringId;
@@ -54,9 +50,13 @@ class BookingConcurrencyIntegrationTest extends IntegrationTest {
         }
     }
 
-    @Test
+    /**
+     * Repeated because the failure it guards against is a race: before the advisory lock, 7 of 20
+     * repetitions ended with 49 HTTP 500 (deadlocks, then pool timeouts) instead of 49 409.
+     */
+    @RepeatedTest(5)
     void shouldConfirmExactlyOneOf50ParallelRequestsForTheSameSlot() throws Exception {
-        List<Integer> statuses = fireTogether(i -> bookingRequest(customerTokens.get(i), TUESDAY_10_00));
+        List<Integer> statuses = http.fireTogether(REQUESTS, i -> bookingRequest(customerTokens.get(i), TUESDAY_10_00));
 
         Map<Integer, Long> countByStatus = countByStatus(statuses);
         assertThat(countByStatus).containsOnlyKeys(201, 409);
@@ -71,7 +71,7 @@ class BookingConcurrencyIntegrationTest extends IntegrationTest {
      */
     @Test
     void shouldConfirmOnlyOneWhenParallelRequestsAskForOverlappingTimes() throws Exception {
-        List<Integer> statuses = fireTogether(i -> bookingRequest(customerTokens.get(i),
+        List<Integer> statuses = http.fireTogether(REQUESTS, i -> bookingRequest(customerTokens.get(i),
                 i % 2 == 0 ? TUESDAY_10_00 : TUESDAY_10_30));
 
         Map<Integer, Long> countByStatus = countByStatus(statuses);
@@ -83,13 +83,11 @@ class BookingConcurrencyIntegrationTest extends IntegrationTest {
     /** Optimistic locking: of two simultaneous cancels, one wins and the other gets a 409. */
     @Test
     void shouldLetOnlyOneOfTwoParallelCancelsSucceed() throws Exception {
-        HttpResponse<String> created = http.send(bookingRequest(customerTokens.getFirst(), TUESDAY_10_00),
-                HttpResponse.BodyHandlers.ofString());
-        String bookingId = objectMapper.readTree(created.body()).get("id").asText();
-        String providerToken = accessToken(providerId, "PROVIDER");
-        List<String> cancellers = List.of(customerTokens.getFirst(), providerToken);
+        String created = http.send(bookingRequest(customerTokens.getFirst(), TUESDAY_10_00)).body();
+        String bookingId = objectMapper.readTree(created).get("id").asText();
+        List<String> cancellers = List.of(customerTokens.getFirst(), accessToken(providerId, "PROVIDER"));
 
-        List<Integer> statuses = fire(2, i -> HttpRequest.newBuilder(URI.create(
+        List<Integer> statuses = http.fireTogether(2, i -> HttpRequest.newBuilder(URI.create(
                         baseUrl() + "/api/v1/bookings/" + bookingId + "/cancel"))
                 .header("Authorization", "Bearer " + cancellers.get(i))
                 .POST(HttpRequest.BodyPublishers.noBody())
@@ -98,47 +96,10 @@ class BookingConcurrencyIntegrationTest extends IntegrationTest {
         assertThat(statuses).containsExactlyInAnyOrder(200, 409);
     }
 
-    private List<Integer> fireTogether(Function<Integer, HttpRequest> requestFor) throws Exception {
-        return fire(REQUESTS, requestFor);
-    }
-
-    /**
-     * Prepares every request, parks each thread on the latch, then releases all of them at once,
-     * so they hit the server together instead of trickling in one by one.
-     */
-    private List<Integer> fire(int count, Function<Integer, HttpRequest> requestFor) throws Exception {
-        CountDownLatch startSignal = new CountDownLatch(1);
-        List<Future<Integer>> futures = new ArrayList<>();
-        try (ExecutorService executor = Executors.newFixedThreadPool(count)) {
-            for (int i = 0; i < count; i++) {
-                HttpRequest request = requestFor.apply(i);
-                futures.add(executor.submit(() -> {
-                    startSignal.await();
-                    return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
-                }));
-            }
-            startSignal.countDown();
-        }
-        List<Integer> statuses = new ArrayList<>();
-        for (Future<Integer> future : futures) {
-            statuses.add(future.get());
-        }
-        return statuses;
-    }
-
     private HttpRequest bookingRequest(String token, String startAt) {
-        String body = """
+        return postJson(baseUrl() + "/api/v1/bookings", token, """
                 {"offeringId": "%s", "startAt": "%s"}
-                """.formatted(offeringId, startAt);
-        return HttpRequest.newBuilder(URI.create(baseUrl() + "/api/v1/bookings"))
-                .header("Authorization", "Bearer " + token)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
-    }
-
-    private static Map<Integer, Long> countByStatus(List<Integer> statuses) {
-        return statuses.stream().collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+                """.formatted(offeringId, startAt));
     }
 
     private int confirmedBookings() {

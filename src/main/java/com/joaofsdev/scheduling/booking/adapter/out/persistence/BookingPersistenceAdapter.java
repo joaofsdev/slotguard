@@ -31,12 +31,22 @@ class BookingPersistenceAdapter implements BookingRepository {
     }
 
     /**
-     * saveAndFlush sends the INSERT now, so the exclusion constraint is evaluated here and its
-     * violation (SQLState 23P01) can be translated. With a plain save() the INSERT would only run
-     * at commit, outside this method.
+     * The exclusion constraint decides who gets the time; this method only makes the decision clean.
+     *
+     * <p>1. Lock: inserts for the same provider queue up, one transaction at a time. Without it,
+     * PostgreSQL can deadlock: each INSERT adds its index entry and only then looks for conflicts, so
+     * two simultaneous overlapping INSERTs see each other's uncommitted entry and wait for each
+     * other. PostgreSQL breaks that after deadlock_timeout (1 s) by aborting one, and with 50
+     * simultaneous requests this repeated for ~39 s and ended in HTTP 500s (README, "Numbers").
+     * Other providers are not affected. The lock is not the guarantee: without the constraint, two
+     * queued inserts would still both succeed.
+     *
+     * <p>2. saveAndFlush sends the INSERT now, so the constraint is evaluated here and its violation
+     * (SQLState 23P01) can be translated. With a plain save() the INSERT would only run at commit.
      */
     @Override
     public void insert(Booking booking) {
+        repository.lockBookingsOfProvider(booking.providerId());
         try {
             repository.saveAndFlush(BookingJpaEntity.fromDomain(booking));
         } catch (DataIntegrityViolationException ex) {
