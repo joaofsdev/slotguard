@@ -11,6 +11,9 @@ public interface BookingUseCase {
     /** Books the offering at startAt. The end is computed from the offering's duration. */
     Booking book(BookCommand command);
 
+    /** A booking the user is part of (as customer or as provider); anyone else gets "not found". */
+    Booking get(UUID userId, UUID bookingId);
+
     /** Cancels a booking the user is part of (as customer or as provider). */
     Booking cancel(UUID userId, UUID bookingId);
 

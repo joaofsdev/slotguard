@@ -1,6 +1,5 @@
 package com.joaofsdev.scheduling.booking.domain;
 
-import com.joaofsdev.scheduling.shared.error.BusinessRuleException;
 import com.joaofsdev.scheduling.shared.error.ConflictException;
 import java.time.Instant;
 import java.util.Objects;
@@ -53,13 +52,16 @@ public final class Booking {
     /**
      * Cancels the booking, which frees its time (the exclusion constraint only covers CONFIRMED rows).
      * A booking that has already started belongs to history and can no longer be cancelled.
+     *
+     * <p>Both refusals are 409: the request itself is fine (cancel this booking), it is the booking's
+     * current state that does not allow it.
      */
     public void cancel(Instant now) {
         if (status == BookingStatus.CANCELLED) {
             throw new ConflictException("booking-already-cancelled", "Booking %s is already cancelled".formatted(id));
         }
         if (!now.isBefore(time.start())) {
-            throw new BusinessRuleException("booking-already-started",
+            throw new ConflictException("booking-already-started",
                     "Booking %s has already started and cannot be cancelled".formatted(id));
         }
         status = BookingStatus.CANCELLED;

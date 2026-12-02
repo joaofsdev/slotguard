@@ -61,12 +61,15 @@ public class BookingService implements BookingUseCase {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Booking get(UUID userId, UUID bookingId) {
+        return findVisibleTo(userId, bookingId);
+    }
+
+    @Override
     @Transactional
     public Booking cancel(UUID userId, UUID bookingId) {
-        // Someone else's booking answers 404, like a booking that does not exist: no confirmation that the id is real.
-        Booking booking = bookings.findById(bookingId)
-                .filter(found -> found.involves(userId))
-                .orElseThrow(() -> new ResourceNotFoundException("Booking", bookingId));
+        Booking booking = findVisibleTo(userId, bookingId);
         booking.cancel(clock.instant());
         bookings.update(booking);
         return booking;
@@ -85,6 +88,16 @@ public class BookingService implements BookingUseCase {
     @Transactional(readOnly = true)
     public PageResult<Booking> listForCustomer(UUID customerId, PageQuery page) {
         return bookings.findByCustomer(customerId, page);
+    }
+
+    /**
+     * Someone else's booking answers 404, exactly like a booking that does not exist, so a caller
+     * cannot learn which ids are real by trying them.
+     */
+    private Booking findVisibleTo(UUID userId, UUID bookingId) {
+        return bookings.findById(bookingId)
+                .filter(found -> found.involves(userId))
+                .orElseThrow(() -> new ResourceNotFoundException("Booking", bookingId));
     }
 
     /**

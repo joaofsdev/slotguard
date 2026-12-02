@@ -3,7 +3,6 @@ package com.joaofsdev.scheduling.booking.domain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.joaofsdev.scheduling.shared.error.BusinessRuleException;
 import com.joaofsdev.scheduling.shared.error.ConflictException;
 import java.time.Instant;
 import java.util.UUID;
@@ -43,7 +42,7 @@ class BookingTest {
     @Test
     void shouldRejectCancellingOnceItHasStarted() {
         assertThatThrownBy(() -> booking.cancel(START))
-                .isInstanceOf(BusinessRuleException.class)
+                .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("already started");
     }
 

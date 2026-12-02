@@ -3,9 +3,11 @@ package com.joaofsdev.scheduling.booking.adapter.in.web;
 import static com.joaofsdev.scheduling.support.TestTokens.asCustomer;
 import static com.joaofsdev.scheduling.support.TestTokens.asProvider;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -50,6 +52,51 @@ class BookingApiIntegrationTest extends IntegrationTest {
                 .andExpect(jsonPath("$.endAt").value(TUESDAY_11_00))
                 .andExpect(jsonPath("$.providerId").value(providerId.toString()))
                 .andExpect(jsonPath("$.customerId").value(customerId.toString()));
+    }
+
+    @Test
+    void shouldReturnLocationThatServesTheNewBooking() throws Exception {
+        String location = book(customerId, TUESDAY_10_00)
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Location", startsWith("/api/v1/bookings/")))
+                .andReturn().getResponse().getHeader("Location");
+
+        mockMvc.perform(get(location).with(asCustomer(customerId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.startAt").value(TUESDAY_10_00))
+                .andExpect(jsonPath("$.status").value("CONFIRMED"));
+    }
+
+    @Test
+    void shouldLetTheProviderOfTheBookingGetIt() throws Exception {
+        String bookingId = idOf(book(customerId, TUESDAY_10_00));
+
+        mockMvc.perform(get("/api/v1/bookings/{id}", bookingId).with(asProvider(providerId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(bookingId));
+    }
+
+    /** Same answer for "not yours" and "does not exist": the id is never confirmed to exist. */
+    @Test
+    void shouldReturn404WhenGettingSomeoneElsesOrAMissingBooking() throws Exception {
+        String bookingId = idOf(book(customerId, TUESDAY_10_00));
+        UUID stranger = given.customer("mallory@example.com");
+        UUID otherProvider = given.provider("other-provider");
+
+        mockMvc.perform(get("/api/v1/bookings/{id}", bookingId).with(asCustomer(stranger)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.type").value("urn:slotguard:problem:booking-not-found"));
+        mockMvc.perform(get("/api/v1/bookings/{id}", bookingId).with(asProvider(otherProvider)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/bookings/{id}", UUID.randomUUID()).with(asCustomer(customerId)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.type").value("urn:slotguard:problem:booking-not-found"));
+    }
+
+    @Test
+    void shouldReturn401WhenGettingABookingWithoutToken() throws Exception {
+        mockMvc.perform(get("/api/v1/bookings/{id}", UUID.randomUUID()))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -175,12 +222,12 @@ class BookingApiIntegrationTest extends IntegrationTest {
     }
 
     @Test
-    void shouldReturn422WhenCancellingABookingThatHasStarted() throws Exception {
+    void shouldReturn409WhenCancellingABookingThatHasStarted() throws Exception {
         String bookingId = idOf(book(customerId, TUESDAY_10_00));
         clock.setInstant(Instant.parse(TUESDAY_10_00));
 
         mockMvc.perform(post("/api/v1/bookings/{id}/cancel", bookingId).with(asCustomer(customerId)))
-                .andExpect(status().isUnprocessableEntity())
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.type").value("urn:slotguard:problem:booking-already-started"));
     }
 
