@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: slotguard
+  config:
+    # Local secrets live in a git-ignored .env file. In production the same keys come from real env vars.
+    import: optional:file:.env[.properties]
+  docker:
+    compose:
+      # Turned on only in the dev profile (application-dev.yml).
+      enabled: false
+  jpa:
+    open-in-view: false # no lazy loading from controllers: each transaction ends in the use case
+    hibernate:
+      ddl-auto: validate # Flyway owns the schema; Hibernate only checks the mapping matches it
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+slotguard:
+  security:
+    jwt:
+      # Required: startup fails if JWT_SECRET is missing, instead of running with a weak default.
+      secret: ${JWT_SECRET}
+      issuer: slotguard
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
