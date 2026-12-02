@@ -3,3 +3,6 @@ slotguard:
     jwt:
       # Test-only key (base64 of a fixed 32-byte string). Not a secret: never used outside tests.
       secret: dGVzdC1vbmx5LWtleS1ub3QtYS1zZWNyZXQtMDEyMzQ1Njc=
+  auth:
+    # Minimum BCrypt cost: keeps tests fast. Production uses 10 (application.yml).
+    bcrypt-strength: 4

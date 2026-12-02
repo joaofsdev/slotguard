@@ -3,6 +3,7 @@ package com.joaofsdev.scheduling.shared.web;
 import com.joaofsdev.scheduling.shared.error.BusinessRuleException;
 import com.joaofsdev.scheduling.shared.error.ConflictException;
 import com.joaofsdev.scheduling.shared.error.ResourceNotFoundException;
+import com.joaofsdev.scheduling.shared.error.UnauthenticatedException;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -38,6 +39,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(ResourceNotFoundException.class)
     ProblemDetail handleNotFound(ResourceNotFoundException ex) {
         return ProblemDetails.of(HttpStatus.NOT_FOUND, ex.code(), "Resource not found", ex.getMessage());
+    }
+
+    @ExceptionHandler(UnauthenticatedException.class)
+    ProblemDetail handleUnauthenticated(UnauthenticatedException ex) {
+        return ProblemDetails.of(HttpStatus.UNAUTHORIZED, ex.code(), "Unauthorized", ex.getMessage());
     }
 
     @ExceptionHandler(BusinessRuleException.class)

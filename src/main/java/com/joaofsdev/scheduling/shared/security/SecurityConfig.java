@@ -1,5 +1,6 @@
 package com.joaofsdev.scheduling.shared.security;
 
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -10,6 +11,8 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
@@ -67,6 +70,16 @@ public class SecurityConfig {
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 timestampValidator, new JwtIssuerValidator(properties.issuer())));
         return decoder;
+    }
+
+    /**
+     * Signs access tokens with the same HMAC key the decoder verifies. HS256 (shared secret) fits
+     * because this service both issues and verifies its tokens. If other services had to verify
+     * them, RS256 would be the choice: they would get only the public key.
+     */
+    @Bean
+    JwtEncoder jwtEncoder(JwtProperties properties) {
+        return new NimbusJwtEncoder(new ImmutableSecret<>(properties.signingKey()));
     }
 
     /** Maps the "roles" claim to Spring authorities: "PROVIDER" becomes ROLE_PROVIDER. */

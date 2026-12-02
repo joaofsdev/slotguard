@@ -23,6 +23,11 @@ slotguard:
       # Required: startup fails if JWT_SECRET is missing, instead of running with a weak default.
       secret: ${JWT_SECRET}
       issuer: slotguard
+      access-token-ttl: 15m
+  auth:
+    refresh-token-ttl: 14d
+    # BCrypt cost factor: each +1 doubles the time to hash (and to brute-force) a password.
+    bcrypt-strength: 10
 
 management:
   endpoints:
