@@ -20,6 +20,73 @@ cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Health: http://localhost:8080/actuator/health
 
+## Concurrency: why the database decides who gets the slot
+
+The obvious implementation has a race condition:
+
+```java
+if (bookingRepository.existsOverlapping(providerId, start, end)) {  // 1. check
+    throw new SlotAlreadyTakenException(...);
+}
+bookingRepository.save(booking);                                    // 2. insert
+```
+
+Two requests can both run step 1 before either runs step 2: both see a free slot and both insert.
+This is not theoretical. With exactly that code and no database constraint, the 50-parallel-requests
+test below confirmed **10 bookings for the same slot, in each of 3 runs** (local run, 2026-12-02).
+Ten is the size of the connection pool: every transaction that got a connection at the same time
+checked, saw nothing and inserted.
+
+SlotGuard puts the rule in PostgreSQL instead, as an exclusion constraint:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+ALTER TABLE booking ADD CONSTRAINT booking_no_overlap
+  EXCLUDE USING gist (provider_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)
+  WHERE (status = 'CONFIRMED');
+```
+
+- It rejects any **overlap** for the same provider, not only equal start times: 10:00–11:00 and
+  10:30–11:30 conflict, while back-to-back 10:00–11:00 and 11:00–12:00 do not (`'[)'` is half-open).
+- Only `CONFIRMED` rows count, so cancelling a booking frees its time.
+- When two transactions insert conflicting rows, the second **waits** for the first one to finish,
+  then fails with SQLState `23P01`. The persistence adapter translates exactly that constraint into
+  `SlotAlreadyTakenException`, which the API returns as `409` with
+  `type: urn:slotguard:problem:slot-already-taken`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Customer A
+    participant B as Customer B
+    participant API as SlotGuard API
+    participant DB as PostgreSQL
+    A->>API: POST /bookings (Tue 10:00)
+    B->>API: POST /bookings (Tue 10:00)
+    API->>DB: INSERT booking (A) in tx 1
+    API->>DB: INSERT booking (B) in tx 2
+    Note over DB: tx 2 conflicts with tx 1's uncommitted row:<br/>it waits on the exclusion index
+    DB-->>API: tx 1 COMMIT ok
+    API-->>A: 201 Created
+    DB-->>API: tx 2 fails: 23P01 booking_no_overlap
+    API-->>B: 409 slot-already-taken (ProblemDetail)
+```
+
+Business rules that do not depend on other bookings stay in Java and answer `422`: the start must be
+in the future (checked against the injected `Clock`), on the 15-minute grid, and the whole booking
+must fit in one of the provider's availability windows. The client sends only `startAt`; the end is
+computed from the offering's duration, so a booking with the wrong length cannot be requested.
+
+**Tests** (`BookingConcurrencyIntegrationTest`, Testcontainers PostgreSQL, real HTTP):
+50 requests for the same slot are released together with a `CountDownLatch` → exactly one `201`,
+49 `409`, one `CONFIRMED` row. The same holds for 50 requests split between two overlapping times.
+Two parallel cancels of one booking → one `200`, one `409` (optimistic locking with `@Version`).
+
+Other choices: a pessimistic lock (`SELECT ... FOR UPDATE` on the provider) would also work but
+serializes every booking of a provider, even for unrelated times, and relies on every code path
+remembering to take it. Optimistic locking cannot help here, because the conflicting booking is a
+*new* row: there is no existing version to compare.
+
 ## Authentication
 
 | Endpoint | What it does |

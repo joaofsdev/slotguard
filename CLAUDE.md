@@ -50,8 +50,13 @@ Rules enforced by `ArchitectureTest`:
   `UnauthenticatedException` (401) from `shared.error`, with a stable kebab-case `code`. `GlobalExceptionHandler` turns them into ProblemDetail
   with `type = urn:slotguard:problem:<code>`. Bean Validation errors are 400 with an `errors` array.
 - 401/403 from the filter chain are written by `SecurityProblemHandler` (same ProblemDetail format).
-- Roles are checked by URL in `SecurityConfig`; ownership is checked in the services. Another user's
-  resource under `/providers/me/**` answers 404, not 403.
+- Roles are checked by URL in `SecurityConfig`; ownership is checked in the services. A resource the
+  caller cannot see (another provider's offering, someone else's booking) answers 404, not 403, so ids
+  are never confirmed to exist.
+- Booking overlap is decided only by the `booking_no_overlap` exclusion constraint (23P01 →
+  `SlotAlreadyTakenException` → 409). Never add a Java "is it free?" check before the insert as a guarantee.
+- Paginated endpoints take `page`/`size` (max 100) and return `shared.web.PageResponse`; ports use
+  `shared.paging.PageQuery`/`PageResult`, not Spring Data types.
 - The authenticated user id is the JWT `sub` (`CurrentUser.id(jwt)`); roles are in the `roles` claim.
 - Uniqueness: never "check, then insert". Insert with `saveAndFlush` in the persistence adapter and
   translate the specific constraint with `ConstraintViolations.isViolationOf(ex, "<constraint_name>")`.
@@ -69,7 +74,14 @@ Rules enforced by `ArchitectureTest`:
 ## Tests
 
 - Integration tests extend `support.IntegrationTest`: real Postgres (Testcontainers, `@ServiceConnection`),
-  tables truncated and `MutableClock` reset before each test. Arrange data with `TestData` (SQL).
+  real HTTP server on a random port (`baseUrl()`), tables truncated and `MutableClock` reset before each
+  test (Monday 2030-01-07 12:00 UTC). Arrange data with `TestData` (SQL); `accessToken(id, role)` mints a
+  real signed JWT for HTTP calls.
+- Surefire runs the JVM in `Asia/Kolkata` (UTC+5:30) on purpose: any code that depends on the server's
+  default time zone fails everywhere, including CI. Never set `hibernate.jdbc.time_zone` (it shifts
+  `LocalTime` columns).
+- Concurrency rules are proven with parallel threads released by a `CountDownLatch`
+  (`BookingConcurrencyIntegrationTest`: 50 HTTP requests, exactly one 201).
 - `TestTokens.asProvider(id)` / `asCustomer(id)` authenticate MockMvc requests without a real token.
   `AuthApi` registers and logs in through the real endpoints when a genuine token is needed
   (`RoleBasedAccessIntegrationTest`). Test BCrypt strength is 4 (`application-test.yml`).
@@ -77,5 +89,5 @@ Rules enforced by `ArchitectureTest`:
 
 ## Milestones
 
-M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency · M4 outbox + RabbitMQ · M5 observability · M6 deploy + numbers.
+M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ · M5 observability · M6 deploy + numbers.
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
