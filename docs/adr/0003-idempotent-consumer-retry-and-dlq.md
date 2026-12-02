@@ -49,9 +49,14 @@ module (`UserContactQuery`) for the e-mail at sending time.
 - Stateless retry blocks the consumer thread during the waits (up to 7 s per failing message), and
   the waits do not survive a restart. Fine at this volume.
 - **Events can arrive out of order** (ADR 0002). Deduplication does not help here: the two events
-  have different ids. The consumer must not let an older event undo a newer one. For notifications,
-  this means skipping a confirmation when a cancellation of the same booking was already sent
-  (`notification_log` has it). Not implemented yet; the README lists it under known limitations.
+  have different ids. The consumer must not let an older event undo a newer one. A confirmation is
+  skipped (`OUTDATED`) when the booking's cancellation was already sent (`notification_log` has
+  it).
+
+  The check runs under a per-booking advisory lock (namespace 2, `lock_timeout` 10 s) taken at the
+  start of the consumer's transaction, so a confirmation cannot slip past a cancellation that is
+  still being sent: it waits for that transaction and then sees it. The cost: notifications of the
+  same booking are handled one at a time. Those of different bookings still run in parallel.
 - `processed_message` grows by one row per message; rows older than the broker's maximum
   redelivery window could be deleted (not implemented yet).
 

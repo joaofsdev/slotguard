@@ -81,6 +81,8 @@ Rules enforced by `ArchitectureTest`:
 - Consumers are idempotent: `processed_message` insert with `ON CONFLICT DO NOTHING` in the same
   transaction as the work; failures are retried 4 times, then go to the module's DLQ. Event order is
   not guaranteed: a consumer never lets an older event undo a newer one (a booking's `CANCELLED` is final).
+  The notification consumer skips a confirmation (`OUTDATED`) once the cancellation was sent, under the
+  per-booking advisory lock (namespace 2), never as an unlocked check.
 - Tracing: the OpenTelemetry Java agent does HTTP/JDBC/RabbitMQ. Manual spans only where the agent
   cannot know (`booking.create`, `outbox.relay`), through the injected `Tracer`; attributes are ids only,
   never e-mail or names. A `DomainException` (409/422) is an attribute (`slotguard.problem`), not an
@@ -107,6 +109,7 @@ and in this table, and never reuse a number. Set a `lock_timeout` in transaction
 | Namespace | Constant | Key | Held by |
 |---|---|---|---|
 | 1 | `BOOKING_INSERT` | `hashtext(provider_id::text)` | Booking insert transaction (ADR 0001) |
+| 2 | `BOOKING_NOTIFICATION` | `hashtext(booking_id::text)` | Notification consumer transaction, first statement (ADR 0003) |
 
 ## Decisions
 

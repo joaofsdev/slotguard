@@ -237,28 +237,39 @@ Resend sender is tested against a local fake of Resend's HTTP API, both on its o
 application context with `sender=resend` (`ProductionWiringIntegrationTest`), but no e-mail has
 been sent through the real Resend service.
 
+### Events can arrive out of order
+
+The relay publishes oldest first, but a later event can overtake an earlier one for the same
+booking:
+- two app instances run their relays at the same time, and the one holding `booking.cancelled`
+  publishes before the one holding `booking.confirmed`;
+- the broker rejects `booking.confirmed` while accepting the `booking.cancelled` sent after it, so the
+  confirmation goes out on the next relay run;
+- `booking.confirmed` fails 4 times, goes to the dead letter queue, and is moved back after the
+  cancellation was handled.
+
+**How a consumer must handle it:** never assume an event's predecessor was processed, and never let
+an older event undo a newer one.
+- Every event is self-contained (a cancellation carries the customer, the start time and the time
+  zone), so a cancellation that arrives first can be notified on its own.
+- `CANCELLED` is final, and `occurredAt` says which event is newer. A consumer that keeps state per
+  booking ignores a `booking.confirmed` that arrives after a `booking.cancelled` for the same booking.
+
+**What the notification consumer does:** before sending a confirmation, it checks `notification_log`.
+If the booking's cancellation was already sent, the confirmation is skipped (outcome `OUTDATED`) but
+still marked processed. Otherwise the customer would get "confirmed" after "cancelled".
+
+That check alone would be "check, then act". A confirmation handled while the cancellation is still
+being sent (not yet committed) would not see it. So both run under a per-booking advisory lock
+(namespace 2, 10 s `lock_timeout`): the confirmation waits for the cancellation's transaction to end,
+then sees its row. Different bookings never wait for each other.
+
+`OutOfOrderEventsIntegrationTest` holds the lock from another connection, as an in-flight
+cancellation would. It shows the confirmation waiting, then skipped once the cancellation commits.
+Without the lock, that test gets `SENT`.
+
 ### Known limitations
 
-- **Event order is not guaranteed.** The relay publishes oldest first, but a later event can
-  overtake an earlier one for the same booking:
-  - two app instances run their relays at the same time, and the one holding `booking.cancelled`
-    publishes before the one holding `booking.confirmed`;
-  - the broker rejects `booking.confirmed` while accepting the `booking.cancelled` sent after it,
-    so the confirmation goes out on the next relay run;
-  - `booking.confirmed` fails 4 times, goes to the dead letter queue, and is moved back after the
-    cancellation was handled.
-
-  **How a consumer must handle it:** never assume an event's predecessor was processed, and never
-  let an older event undo a newer one.
-  - Every event is self-contained (a cancellation carries the customer, the start time and the time
-    zone), so a cancellation that arrives first can be notified on its own.
-  - `CANCELLED` is final, and `occurredAt` says which event is newer. A consumer that keeps state per
-    booking ignores a `booking.confirmed` that arrives after a `booking.cancelled` for the same
-    booking.
-
-  The notification consumer does not do this check yet. If a confirmation is overtaken, the customer
-  gets "cancelled" and then "confirmed". The fix: before sending a confirmation, skip it when
-  `notification_log` already has a `BOOKING_CANCELLED` for that booking.
 - **Tables grow without bound.** Published `outbox_event` rows and `processed_message` rows are
   never deleted. A scheduled cleanup comes in a later milestone:
   - published outbox rows older than a few days;

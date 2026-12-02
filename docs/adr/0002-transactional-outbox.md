@@ -60,7 +60,7 @@ attempted once. Without the lock: 800 messages.
   - a consumer never lets an older event undo a newer one (for a booking, `CANCELLED` is final;
     `occurredAt` tells which event is newer).
 
-  ADR 0003 and the README ("Known limitations") apply this to the notification consumer.
+  ADR 0003 and the README ("Events can arrive out of order") apply this to the notification consumer.
 - The table grows: published rows should be deleted after some days (not implemented yet).
 
 ## Alternatives considered
