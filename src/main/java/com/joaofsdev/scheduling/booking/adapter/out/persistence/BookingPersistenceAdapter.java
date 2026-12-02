@@ -5,13 +5,18 @@ import com.joaofsdev.scheduling.booking.domain.Booking;
 import com.joaofsdev.scheduling.booking.domain.SlotAlreadyTakenException;
 import com.joaofsdev.scheduling.booking.domain.TimeSlot;
 import com.joaofsdev.scheduling.shared.error.ConflictException;
+import com.joaofsdev.scheduling.shared.error.TemporarilyUnavailableException;
 import com.joaofsdev.scheduling.shared.paging.PageQuery;
 import com.joaofsdev.scheduling.shared.paging.PageResult;
+import com.joaofsdev.scheduling.shared.persistence.AdvisoryLockNamespaces;
 import com.joaofsdev.scheduling.shared.persistence.ConstraintViolations;
+import com.joaofsdev.scheduling.shared.persistence.LockFailures;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
@@ -23,6 +28,7 @@ import org.springframework.stereotype.Component;
 class BookingPersistenceAdapter implements BookingRepository {
 
     private static final String NO_OVERLAP = "booking_no_overlap";
+    private static final Duration RETRY_AFTER = Duration.ofSeconds(1);
 
     private final BookingJpaRepository repository;
 
@@ -43,15 +49,27 @@ class BookingPersistenceAdapter implements BookingRepository {
      *
      * <p>2. saveAndFlush sends the INSERT now, so the constraint is evaluated here and its violation
      * (SQLState 23P01) can be translated. With a plain save() the INSERT would only run at commit.
+     *
+     * <p>3. Lock waits are capped at 2 seconds. A lock timeout (55P03) or a deadlock (40P01) says
+     * nothing about the slot, only that the database was busy: the client gets 503 and may retry.
+     * Order inside the transaction: lock timeout, advisory lock, booking INSERT (later: outbox INSERT).
      */
     @Override
     public void insert(Booking booking) {
-        repository.lockBookingsOfProvider(booking.providerId());
         try {
+            repository.limitLockWaitsTo2Seconds();
+            repository.lockBookingsOfProvider(AdvisoryLockNamespaces.BOOKING_INSERT, booking.providerId());
             repository.saveAndFlush(BookingJpaEntity.fromDomain(booking));
         } catch (DataIntegrityViolationException ex) {
             if (ConstraintViolations.isViolationOf(ex, NO_OVERLAP)) {
                 throw new SlotAlreadyTakenException(booking.startAt(), booking.endAt());
+            }
+            throw ex;
+        } catch (DataAccessException ex) {
+            if (LockFailures.isLockFailure(ex)) {
+                throw new TemporarilyUnavailableException(
+                        "Too many simultaneous bookings for this provider; try again in a moment",
+                        RETRY_AFTER, ex);
             }
             throw ex;
         }

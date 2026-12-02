@@ -3,6 +3,7 @@ package com.joaofsdev.scheduling.shared.web;
 import com.joaofsdev.scheduling.shared.error.BusinessRuleException;
 import com.joaofsdev.scheduling.shared.error.ConflictException;
 import com.joaofsdev.scheduling.shared.error.ResourceNotFoundException;
+import com.joaofsdev.scheduling.shared.error.TemporarilyUnavailableException;
 import com.joaofsdev.scheduling.shared.error.UnauthenticatedException;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +55,20 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(ConflictException.class)
     ProblemDetail handleConflict(ConflictException ex) {
         return ProblemDetails.of(HttpStatus.CONFLICT, ex.code(), "Conflict", ex.getMessage());
+    }
+
+    /**
+     * 503 with Retry-After (in seconds): the same request should work when sent again a little later,
+     * e.g. after a database lock wait timed out.
+     */
+    @ExceptionHandler(TemporarilyUnavailableException.class)
+    ResponseEntity<ProblemDetail> handleTemporarilyUnavailable(TemporarilyUnavailableException ex) {
+        log.warn("Temporarily unavailable: {} ({})", ex.getMessage(), ex.getCause() == null ? "" : ex.getCause().getMessage());
+        ProblemDetail problem = ProblemDetails.of(HttpStatus.SERVICE_UNAVAILABLE, ex.code(), "Temporarily unavailable",
+                ex.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(Math.max(1, ex.retryAfter().toSeconds())))
+                .body(problem);
     }
 
     /**
