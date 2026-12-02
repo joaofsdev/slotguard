@@ -1,6 +1,7 @@
 package com.joaofsdev.scheduling.auth.application;
 
 import com.joaofsdev.scheduling.auth.application.port.in.AuthUseCase;
+import com.joaofsdev.scheduling.auth.application.port.in.UserContactQuery;
 import com.joaofsdev.scheduling.auth.application.port.out.AccessTokenIssuer;
 import com.joaofsdev.scheduling.auth.application.port.out.AccessTokenIssuer.AccessToken;
 import com.joaofsdev.scheduling.auth.application.port.out.PasswordHasher;
@@ -30,7 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * holding one of the few pooled database connections would cap throughput for no benefit.
  */
 @Service
-public class AuthService implements AuthUseCase {
+public class AuthService implements AuthUseCase, UserContactQuery {
 
     private final UserAccountRepository users;
     private final RefreshTokenRepository refreshTokens;
@@ -134,5 +135,11 @@ public class AuthService implements AuthUseCase {
 
     private static UnauthenticatedException invalidRefreshToken() {
         return new UnauthenticatedException("invalid-refresh-token", "Refresh token is invalid or expired");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> emailOf(UUID userId) {
+        return users.findById(userId).map(UserAccount::email);
     }
 }

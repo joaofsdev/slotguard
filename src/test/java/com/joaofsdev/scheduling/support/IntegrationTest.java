@@ -1,12 +1,14 @@
 package com.joaofsdev.scheduling.support;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.joaofsdev.scheduling.notification.adapter.in.messaging.NotificationQueues;
 import com.joaofsdev.scheduling.shared.security.JwtProperties;
 import com.joaofsdev.scheduling.shared.security.SecurityConfig;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -22,8 +24,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * Base class for integration tests: full application context, real PostgreSQL in a container,
- * clean tables and a reset clock before every test. Every subclass shares one cached context
+ * Base class for integration tests: full application context, real PostgreSQL and RabbitMQ in
+ * containers, clean tables, empty queues and a reset clock before every test. Every subclass shares one cached context
  * (same annotations), so the container starts once per test run.
  *
  * <p>RANDOM_PORT starts a real HTTP server, needed by the concurrency tests that fire parallel
@@ -51,6 +53,12 @@ public abstract class IntegrationTest {
     protected int port;
 
     @Autowired
+    protected BrokerConnection broker;
+
+    @Autowired
+    private AmqpAdmin amqpAdmin;
+
+    @Autowired
     private JwtEncoder jwtEncoder;
 
     @Autowired
@@ -60,6 +68,9 @@ public abstract class IntegrationTest {
 
     @BeforeEach
     void resetState() {
+        broker.restore(); // in case a test cut it and failed before restoring
+        amqpAdmin.purgeQueue(NotificationQueues.BOOKING_EVENTS, false);
+        amqpAdmin.purgeQueue(NotificationQueues.BOOKING_EVENTS_DLQ, false);
         DatabaseCleaner.clean(jdbc);
         clock.reset();
         given = new TestData(jdbc, clock);
