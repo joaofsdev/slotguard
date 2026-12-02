@@ -12,8 +12,13 @@ import com.joaofsdev.scheduling.provider.application.port.in.ProviderScheduleQue
 import com.joaofsdev.scheduling.provider.domain.Offering;
 import com.joaofsdev.scheduling.shared.error.BusinessRuleException;
 import com.joaofsdev.scheduling.shared.error.ResourceNotFoundException;
+import com.joaofsdev.scheduling.shared.observability.Spans;
 import com.joaofsdev.scheduling.shared.paging.PageQuery;
 import com.joaofsdev.scheduling.shared.paging.PageResult;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -25,19 +30,25 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BookingService implements BookingUseCase {
 
+    private static final AttributeKey<String> BOOKING_ID = AttributeKey.stringKey("booking.id");
+    private static final AttributeKey<String> PROVIDER_ID = AttributeKey.stringKey("provider.id");
+    private static final AttributeKey<String> OFFERING_ID = AttributeKey.stringKey("offering.id");
+
     private final BookingRepository bookings;
     private final BookingEventPublisher events;
     private final ProviderScheduleQuery schedules;
     private final SlotCalculator calculator;
     private final Clock clock;
+    private final Tracer tracer;
 
-    public BookingService(BookingRepository bookings, BookingEventPublisher events, ProviderScheduleQuery schedules,
-                          BookingProperties properties, Clock clock) {
+    public BookingService(BookingRepository bookings, BookingEventPublisher events,
+                          ProviderScheduleQuery schedules, BookingProperties properties, Clock clock, Tracer tracer) {
         this.bookings = bookings;
         this.events = events;
         this.schedules = schedules;
         this.calculator = new SlotCalculator(properties.slotStep());
         this.clock = clock;
+        this.tracer = tracer;
     }
 
     /**
@@ -49,23 +60,38 @@ public class BookingService implements BookingUseCase {
      *
      * <p>Order inside the transaction: provider lock and booking INSERT (in the repository), then the
      * outbox INSERT. Both rows commit together or not at all; nothing is sent to RabbitMQ here.
+     *
+     * <p>Traced as {@code booking.create} (ids only). The outbox saves this span as the parent of
+     * the event's publication, so the notification shows up in the same trace.
      */
     @Override
     @Transactional
     public Booking book(BookCommand command) {
-        Offering offering = schedules.activeOffering(command.offeringId());
-        ProviderSchedule schedule = schedules.scheduleById(offering.providerId());
-        Instant now = clock.instant();
+        Span span = tracer.spanBuilder("booking.create").startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            Offering offering = schedules.activeOffering(command.offeringId());
+            span.setAttribute(OFFERING_ID, offering.id().toString());
+            span.setAttribute(PROVIDER_ID, offering.providerId().toString());
+            ProviderSchedule schedule = schedules.scheduleById(offering.providerId());
+            Instant now = clock.instant();
 
-        if (!command.startAt().isAfter(now)) {
-            throw new BusinessRuleException("start-in-the-past", "A booking must start in the future");
+            if (!command.startAt().isAfter(now)) {
+                throw new BusinessRuleException("start-in-the-past", "A booking must start in the future");
+            }
+            TimeSlot requested = requireOfferedSlot(schedule, offering, command.startAt());
+
+            Booking booking = Booking.confirm(offering.providerId(), offering.id(), command.customerId(), requested,
+                    now);
+            span.setAttribute(BOOKING_ID, booking.id().toString());
+            bookings.insert(booking);
+            events.publish(BookingEvent.confirmed(booking, schedule.provider().timeZone(), now));
+            return booking;
+        } catch (RuntimeException ex) {
+            Spans.recordFailure(span, ex);
+            throw ex;
+        } finally {
+            span.end();
         }
-        TimeSlot requested = requireOfferedSlot(schedule, offering, command.startAt());
-
-        Booking booking = Booking.confirm(offering.providerId(), offering.id(), command.customerId(), requested, now);
-        bookings.insert(booking);
-        events.publish(BookingEvent.confirmed(booking, schedule.provider().timeZone(), now));
-        return booking;
     }
 
     @Override

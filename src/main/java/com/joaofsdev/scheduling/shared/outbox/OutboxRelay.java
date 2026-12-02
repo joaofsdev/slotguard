@@ -1,6 +1,11 @@
 package com.joaofsdev.scheduling.shared.outbox;
 
 import com.joaofsdev.scheduling.shared.messaging.MessagingConfig;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -43,22 +48,36 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Unlike the booking transaction, this one does talk to the network while holding row locks. That
  * is the point: the locks are what keep other instances off these rows while they are in flight.
  * The run is short (one batch, confirms bounded by {@code confirmTimeout}).
+ *
+ * <p>Tracing: each event gets an {@code outbox.relay} span whose parent is the trace saved with the
+ * event ({@link TraceParent}), not the relay run. While the message is sent, that span is the
+ * current one, so the agent's RabbitMQ instrumentation creates the publish span under it and puts
+ * the trace in the message headers; the consumer continues the same trace. The span ends when the
+ * broker's confirm arrives (or does not). If the run itself is traced, the span links back to it.
  */
 @Component
 public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
+    private static final AttributeKey<String> EVENT_ID = AttributeKey.stringKey("outbox.event.id");
+    private static final AttributeKey<String> EVENT_TYPE = AttributeKey.stringKey("outbox.event.type");
+    private static final AttributeKey<String> AGGREGATE_ID = AttributeKey.stringKey("outbox.aggregate.id");
+    private static final AttributeKey<Long> ATTEMPT = AttributeKey.longKey("outbox.attempt");
+
     private final JdbcClient jdbc;
     private final RabbitTemplate rabbit;
     private final OutboxProperties.Relay properties;
     private final Clock clock;
+    private final Tracer tracer;
 
-    public OutboxRelay(JdbcClient jdbc, RabbitTemplate rabbit, OutboxProperties properties, Clock clock) {
+    public OutboxRelay(JdbcClient jdbc, RabbitTemplate rabbit, OutboxProperties properties, Clock clock,
+                       Tracer tracer) {
         this.jdbc = jdbc;
         this.rabbit = rabbit;
         this.properties = properties.relay();
         this.clock = clock;
+        this.tracer = tracer;
     }
 
     /** @return how many events the broker confirmed in this run */
@@ -72,18 +91,21 @@ public class OutboxRelay {
         List<InFlight> sent = new ArrayList<>();
         for (PendingEvent event : batch) {
             CorrelationData confirmation = new CorrelationData(event.id().toString());
-            try {
+            Span span = startSpan(event);
+            try (Scope ignored = span.makeCurrent()) {
                 rabbit.send(MessagingConfig.EVENTS, event.eventType(), toMessage(event), confirmation);
             } catch (AmqpException ex) {
+                endWithError(span, "broker unreachable", ex);
                 // Broker unreachable: the remaining events would fail the same way. All stay pending.
                 log.warn("Outbox relay could not reach the broker; {} events stay pending: {}",
                         batch.size() - sent.size(), ex.getMessage());
                 break;
             }
-            sent.add(new InFlight(event.id(), confirmation));
+            sent.add(new InFlight(event.id(), confirmation, span));
         }
 
         List<UUID> confirmed = sent.stream().filter(this::confirmedByBroker).map(InFlight::eventId).toList();
+        sent.forEach(inFlight -> inFlight.span().end());
         recordAttempt(batch.stream().map(PendingEvent::id).toList());
         markPublished(confirmed);
         return confirmed.size();
@@ -91,7 +113,7 @@ public class OutboxRelay {
 
     private List<PendingEvent> lockPendingBatch() {
         return jdbc.sql("""
-                        SELECT id, event_type, payload::text AS payload, created_at
+                        SELECT id, aggregate_id, event_type, payload::text AS payload, traceparent, attempts, created_at
                         FROM outbox_event
                         WHERE published_at IS NULL
                         ORDER BY created_at
@@ -101,10 +123,33 @@ public class OutboxRelay {
                 .param("batchSize", properties.batchSize())
                 .query((rs, rowNum) -> new PendingEvent(
                         rs.getObject("id", UUID.class),
+                        rs.getObject("aggregate_id", UUID.class),
                         rs.getString("event_type"),
                         rs.getString("payload"),
+                        rs.getString("traceparent"),
+                        rs.getInt("attempts"),
                         rs.getObject("created_at", OffsetDateTime.class)))
                 .list();
+    }
+
+    /** Child of the trace that wrote the event; linked to the relay run, if that run is traced. */
+    private Span startSpan(PendingEvent event) {
+        var builder = tracer.spanBuilder("outbox.relay")
+                .setParent(TraceParent.toContext(event.traceparent()))
+                .setAttribute(EVENT_ID, event.id().toString())
+                .setAttribute(EVENT_TYPE, event.eventType())
+                .setAttribute(AGGREGATE_ID, event.aggregateId().toString())
+                .setAttribute(ATTEMPT, event.attempts() + 1L);
+        if (Span.current().getSpanContext().isSampled()) {
+            builder.addLink(Span.current().getSpanContext());
+        }
+        return builder.startSpan();
+    }
+
+    private static void endWithError(Span span, String description, Exception ex) {
+        span.recordException(ex);
+        span.setStatus(StatusCode.ERROR, description);
+        span.end();
     }
 
     private Message toMessage(PendingEvent event) {
@@ -128,15 +173,18 @@ public class OutboxRelay {
                     .get(properties.confirmTimeout().toMillis(), TimeUnit.MILLISECONDS);
             if (!confirm.isAck()) {
                 log.warn("Broker refused outbox event {}: {}", inFlight.eventId(), confirm.getReason());
+                inFlight.span().setStatus(StatusCode.ERROR, "nacked by the broker");
                 return false;
             }
             if (inFlight.confirmation().getReturned() != null) {
                 log.warn("Outbox event {} was not routed to any queue; it stays pending", inFlight.eventId());
+                inFlight.span().setStatus(StatusCode.ERROR, "not routed to any queue");
                 return false;
             }
             return true;
         } catch (TimeoutException | ExecutionException ex) {
             log.warn("No confirm for outbox event {}; it stays pending", inFlight.eventId());
+            inFlight.span().setStatus(StatusCode.ERROR, "no confirm from the broker");
             return false;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -160,9 +208,10 @@ public class OutboxRelay {
                 .update();
     }
 
-    private record PendingEvent(UUID id, String eventType, String payload, OffsetDateTime createdAt) {
+    private record PendingEvent(UUID id, UUID aggregateId, String eventType, String payload, String traceparent,
+                                int attempts, OffsetDateTime createdAt) {
     }
 
-    private record InFlight(UUID eventId, CorrelationData confirmation) {
+    private record InFlight(UUID eventId, CorrelationData confirmation, Span span) {
     }
 }

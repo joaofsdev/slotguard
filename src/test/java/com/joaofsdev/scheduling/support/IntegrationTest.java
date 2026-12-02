@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.joaofsdev.scheduling.notification.adapter.in.messaging.NotificationQueues;
 import com.joaofsdev.scheduling.shared.security.JwtProperties;
 import com.joaofsdev.scheduling.shared.security.SecurityConfig;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -25,7 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /**
  * Base class for integration tests: full application context, real PostgreSQL and RabbitMQ in
- * containers, clean tables, empty queues and a reset clock before every test. Every subclass shares one cached context
+ * containers, clean tables, empty queues, no recorded spans and a reset clock before every test. Every subclass shares one cached context
  * (same annotations), so the container starts once per test run.
  *
  * <p>RANDOM_PORT starts a real HTTP server, needed by the concurrency tests that fire parallel
@@ -34,7 +35,7 @@ import org.springframework.test.web.servlet.MockMvc;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, TestTracingConfiguration.class})
 public abstract class IntegrationTest {
 
     @Autowired
@@ -56,6 +57,9 @@ public abstract class IntegrationTest {
     protected BrokerConnection broker;
 
     @Autowired
+    protected InMemorySpanExporter spans;
+
+    @Autowired
     private AmqpAdmin amqpAdmin;
 
     @Autowired
@@ -73,6 +77,7 @@ public abstract class IntegrationTest {
         amqpAdmin.purgeQueue(NotificationQueues.BOOKING_EVENTS_DLQ, false);
         DatabaseCleaner.clean(jdbc);
         clock.reset();
+        spans.reset();
         given = new TestData(jdbc, clock);
     }
 

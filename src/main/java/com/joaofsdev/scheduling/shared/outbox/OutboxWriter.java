@@ -16,6 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Propagation.MANDATORY makes "same transaction as the business change" a rule the code checks:
  * calling this without an open transaction fails instead of committing the event on its own.
  * Nothing is sent to RabbitMQ here; {@link OutboxRelay} does that after the commit.
+ *
+ * <p>The current trace is saved with the event ({@link TraceParent}), so the relay can publish it
+ * as part of the same trace.
  */
 @Component
 public class OutboxWriter {
@@ -39,14 +42,17 @@ public class OutboxWriter {
     public UUID append(String aggregateType, UUID aggregateId, String eventType, Object payload) {
         UUID id = UUID.randomUUID();
         jdbc.sql("""
-                        INSERT INTO outbox_event (id, aggregate_type, aggregate_id, event_type, payload, created_at)
-                        VALUES (:id, :aggregateType, :aggregateId, :eventType, CAST(:payload AS jsonb), :createdAt)
+                        INSERT INTO outbox_event (id, aggregate_type, aggregate_id, event_type, payload, traceparent,
+                                                  created_at)
+                        VALUES (:id, :aggregateType, :aggregateId, :eventType, CAST(:payload AS jsonb), :traceparent,
+                                :createdAt)
                         """)
                 .param("id", id)
                 .param("aggregateType", aggregateType)
                 .param("aggregateId", aggregateId)
                 .param("eventType", eventType)
                 .param("payload", toJson(payload))
+                .param("traceparent", TraceParent.current()) // null when no trace is active
                 .param("createdAt", clock.instant().atOffset(ZoneOffset.UTC))
                 .update();
         return id;

@@ -21,6 +21,8 @@
         <springdoc.version>2.8.17</springdoc.version>
         <archunit.version>1.5.1</archunit.version>
         <jacoco.version>0.8.16</jacoco.version>
+        <!-- Must support the opentelemetry-api version Spring Boot manages (1.49): newer agents do. -->
+        <opentelemetry-javaagent.version>2.34.0</opentelemetry-javaagent.version>
     </properties>
 
     <dependencies>
@@ -74,6 +76,12 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
         <dependency>
+            <!-- API only, for the two manual spans. The OpenTelemetry Java agent provides the
+                 implementation at runtime; without the agent every call is a no-op. -->
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-api</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
@@ -125,6 +133,12 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- An OpenTelemetry SDK that keeps finished spans in memory, so tests can check them -->
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>com.tngtech.archunit</groupId>
             <artifactId>archunit-junit5</artifactId>
             <version>${archunit.version}</version>
@@ -142,7 +156,46 @@
                     <profiles>
                         <profile>dev</profile>
                     </profiles>
+                    <!-- Same as production: auto-instrumentation by the OpenTelemetry Java agent, which
+                         sends traces to the otel-lgtm container (default endpoint http://localhost:4318). -->
+                    <agents>
+                        <agent>${project.build.directory}/otel/opentelemetry-javaagent.jar</agent>
+                    </agents>
+                    <environmentVariables>
+                        <OTEL_SERVICE_NAME>slotguard</OTEL_SERVICE_NAME>
+                        <!-- Traces only: metrics are scraped from /actuator/prometheus, logs go to stdout. -->
+                        <OTEL_METRICS_EXPORTER>none</OTEL_METRICS_EXPORTER>
+                        <OTEL_LOGS_EXPORTER>none</OTEL_LOGS_EXPORTER>
+                        <!-- The outbox relay runs every second; its polls are not traced (OutboxRelayScheduler). -->
+                        <OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED>false</OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED>
+                    </environmentVariables>
                 </configuration>
+            </plugin>
+            <plugin>
+                <!-- Puts the OpenTelemetry Java agent at target/otel/opentelemetry-javaagent.jar for
+                     spring-boot:run. The Dockerfile (M6) downloads the same version. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>copy-opentelemetry-javaagent</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>io.opentelemetry.javaagent</groupId>
+                                    <artifactId>opentelemetry-javaagent</artifactId>
+                                    <version>${opentelemetry-javaagent.version}</version>
+                                    <outputDirectory>${project.build.directory}/otel</outputDirectory>
+                                    <destFileName>opentelemetry-javaagent.jar</destFileName>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
