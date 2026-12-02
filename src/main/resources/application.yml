@@ -53,7 +53,7 @@ slotguard:
       batch-size: 50      # events locked and published per run
       confirm-timeout: 5s # how long to wait for the broker's ack before retrying the event later
   notification:
-    sender: log # 'log' (default: writes a log line) or 'resend' (real e-mail, needs RESEND_API_KEY)
+    sender: ${SLOTGUARD_NOTIFICATION_SENDER:log} # 'log' (default: writes a log line) or 'resend' (real e-mail, needs RESEND_API_KEY)
     resend:
       api-key: ${RESEND_API_KEY:}
       from: SlotGuard <onboarding@resend.dev>
