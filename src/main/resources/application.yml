@@ -23,6 +23,9 @@ slotguard:
       secret: ${JWT_SECRET}
       issuer: slotguard
       access-token-ttl: 15m
+  booking:
+    # Possible start times inside an availability window: window start, then every 15 minutes.
+    slot-step: 15m
   auth:
     refresh-token-ttl: 14d
     # BCrypt cost factor: each +1 doubles the time to hash (and to brute-force) a password.
