@@ -2,9 +2,11 @@ package com.joaofsdev.scheduling.booking.application;
 
 import com.joaofsdev.scheduling.booking.application.port.in.BookingUseCase;
 import com.joaofsdev.scheduling.booking.application.port.out.BookingEventPublisher;
+import com.joaofsdev.scheduling.booking.application.port.out.BookingMetrics;
 import com.joaofsdev.scheduling.booking.application.port.out.BookingRepository;
 import com.joaofsdev.scheduling.booking.domain.Booking;
 import com.joaofsdev.scheduling.booking.domain.BookingEvent;
+import com.joaofsdev.scheduling.booking.domain.SlotAlreadyTakenException;
 import com.joaofsdev.scheduling.booking.domain.SlotCalculator;
 import com.joaofsdev.scheduling.booking.domain.TimeSlot;
 import com.joaofsdev.scheduling.provider.application.port.in.ProviderScheduleQuery;
@@ -36,15 +38,17 @@ public class BookingService implements BookingUseCase {
 
     private final BookingRepository bookings;
     private final BookingEventPublisher events;
+    private final BookingMetrics metrics;
     private final ProviderScheduleQuery schedules;
     private final SlotCalculator calculator;
     private final Clock clock;
     private final Tracer tracer;
 
-    public BookingService(BookingRepository bookings, BookingEventPublisher events,
+    public BookingService(BookingRepository bookings, BookingEventPublisher events, BookingMetrics metrics,
                           ProviderScheduleQuery schedules, BookingProperties properties, Clock clock, Tracer tracer) {
         this.bookings = bookings;
         this.events = events;
+        this.metrics = metrics;
         this.schedules = schedules;
         this.calculator = new SlotCalculator(properties.slotStep());
         this.clock = clock;
@@ -83,14 +87,24 @@ public class BookingService implements BookingUseCase {
             Booking booking = Booking.confirm(offering.providerId(), offering.id(), command.customerId(), requested,
                     now);
             span.setAttribute(BOOKING_ID, booking.id().toString());
-            bookings.insert(booking);
+            insert(booking);
             events.publish(BookingEvent.confirmed(booking, schedule.provider().timeZone(), now));
+            metrics.bookingCreated();
             return booking;
         } catch (RuntimeException ex) {
             Spans.recordFailure(span, ex);
             throw ex;
         } finally {
             span.end();
+        }
+    }
+
+    private void insert(Booking booking) {
+        try {
+            bookings.insert(booking);
+        } catch (SlotAlreadyTakenException ex) {
+            metrics.slotConflict();
+            throw ex;
         }
     }
 

@@ -76,6 +76,11 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
         <dependency>
+            <!-- /actuator/prometheus -->
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
             <!-- API only, for the two manual spans. The OpenTelemetry Java agent provides the
                  implementation at runtime; without the agent every call is a no-op. -->
             <groupId>io.opentelemetry</groupId>
