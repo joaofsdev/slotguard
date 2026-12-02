@@ -55,6 +55,12 @@ Rules enforced by `ArchitectureTest`:
   are never confirmed to exist.
 - Booking overlap is decided only by the `booking_no_overlap` exclusion constraint (23P01 →
   `SlotAlreadyTakenException` → 409). Never add a Java "is it free?" check before the insert as a guarantee.
+  Keep the per-provider `pg_advisory_xact_lock` in `BookingPersistenceAdapter.insert`: without it,
+  simultaneous overlapping inserts deadlock (40P01) and losers get a 500 after ~39 s (README, "Numbers").
+- 409 = valid request blocked by the current state of what it targets (or a race); 422 = the request
+  itself breaks a rule. The full list of codes is in the README ("409 or 422?"); keep it up to date.
+- Slots: turn each availability window into a real [start, end) of instants first, then step in real
+  time (`SlotCalculator`). Never iterate local times (it loses the repeated hour when clocks fall back).
 - Paginated endpoints take `page`/`size` (max 100) and return `shared.web.PageResponse`; ports use
   `shared.paging.PageQuery`/`PageResult`, not Spring Data types.
 - The authenticated user id is the JWT `sub` (`CurrentUser.id(jwt)`); roles are in the `roles` claim.
@@ -81,7 +87,11 @@ Rules enforced by `ArchitectureTest`:
   default time zone fails everywhere, including CI. Never set `hibernate.jdbc.time_zone` (it shifts
   `LocalTime` columns).
 - Concurrency rules are proven with parallel threads released by a `CountDownLatch`
-  (`BookingConcurrencyIntegrationTest`: 50 HTTP requests, exactly one 201).
+  (`support.ParallelRequests`; `BookingConcurrencyIntegrationTest`: 50 HTTP requests, exactly one 201,
+  `@RepeatedTest(5)` because races do not fail every time). Run a new concurrency test 20 times once
+  before trusting it.
+- `DoubleBookingExperimentTest` is opt-in (`-Dslotguard.experiments=true`), so `verify` reports it as
+  2 skipped tests. It produces the README's numbers; do not make it part of the normal build.
 - `TestTokens.asProvider(id)` / `asCustomer(id)` authenticate MockMvc requests without a real token.
   `AuthApi` registers and logs in through the real endpoints when a genuine token is needed
   (`RoleBasedAccessIntegrationTest`). Test BCrypt strength is 4 (`application-test.yml`).

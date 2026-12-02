@@ -20,6 +20,61 @@ cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Health: http://localhost:8080/actuator/health
 
+## Bookings
+
+| Endpoint | Who | What it does |
+|---|---|---|
+| `GET /api/v1/providers/{slug}/slots?offeringId=&date=` | anyone | Free start times of one local date |
+| `POST /api/v1/bookings` | CUSTOMER | Books `{offeringId, startAt}`; `201` with `Location: /api/v1/bookings/{id}` |
+| `GET /api/v1/bookings/{id}` | its customer or its provider | One booking |
+| `POST /api/v1/bookings/{id}/cancel` | its customer or its provider | Cancels it and frees the time |
+| `GET /api/v1/providers/me/bookings?from=&to=&page=&size=` | PROVIDER | Bookings starting in `[from, to)`, oldest first |
+| `GET /api/v1/customers/me/bookings?page=&size=` | CUSTOMER | Own bookings, newest first |
+
+A booking that belongs to someone else answers `404 booking-not-found`, exactly like one that does
+not exist, so trying ids reveals nothing. Pages hold at most 100 items.
+
+- **The client sends only `startAt`.** The end comes from the offering's duration, so a booking of
+  the wrong length cannot be requested. `startAt` must be one of the slots the API lists: in the
+  future, on the 15-minute grid, and with the whole booking inside one availability window.
+- **Offering durations are multiples of 15 minutes** (15 to 720), the same step as the grid, so
+  back-to-back bookings fill a window with no unbookable gaps. Checked in the domain (`422`) and by
+  the `offering_duration_step_ck` constraint.
+- **Daylight saving time.** Availability is local time in the provider's zone; slots are UTC
+  instants. Each window is first turned into a real interval, then cut every 15 real minutes. On the
+  day clocks spring forward, the missing local hour simply has no slots. On the day they fall back,
+  the repeated hour is offered twice: in New York on 2026-11-01, `localStart` is `01:00` for both
+  `05:00Z` and `06:00Z`, and both can be booked. Clients should always send back `startAt` (UTC).
+
+### 409 or 422?
+
+- **409 Conflict:** the request is valid, but the current state of what it targets (or a concurrent
+  request) prevents it. Unique values already taken, a booking's lifecycle, a lost race.
+- **422 Unprocessable Content:** the request itself breaks a business rule. It fails whatever other
+  bookings or accounts exist; the client has to change what it sends.
+
+| Status | Code | When |
+|---|---|---|
+| 409 | `slot-already-taken` | Another confirmed booking of the provider overlaps (the `booking_no_overlap` constraint) |
+| 409 | `booking-already-cancelled` | Cancelling a cancelled booking |
+| 409 | `booking-already-started` | Cancelling at or after the start: the booking is now history |
+| 409 | `booking-modified-concurrently` | The booking changed between read and write (`@Version`) |
+| 409 | `email-already-registered`, `slug-already-taken` | Unique index |
+| 409 | `data-conflict` | Any other integrity violation (fallback) |
+| 422 | `start-in-the-past` | The requested start is not in the future |
+| 422 | `outside-availability` | Off the 15-minute grid, or not fully inside an availability window |
+| 422 | `invalid-time-range` | `to` is not after `from` |
+| 422 | `invalid-offering-duration`, `invalid-offering-name`, `invalid-offering-price` | Offering rules |
+| 422 | `invalid-availability-window`, `overlapping-availability` | Windows in the same request |
+| 422 | `invalid-time-zone`, `invalid-slug`, `invalid-provider-name`, `invalid-customer-name` | Profile rules |
+| 422 | `weak-password`, `password-too-long` | Password policy |
+
+Two cases near the line. `booking-already-started` is 409 while `start-in-the-past` is 422: the
+first targets a booking that exists and whose state moved on; the second asks for something that can
+never exist. `outside-availability` is 422 even though availability is data the provider can change:
+it defines what may be requested, like a menu, while the conflict case (another booking took the
+time) is the 409.
+
 ## Concurrency: why the database decides who gets the slot
 
 The obvious implementation has a race condition:
@@ -32,10 +87,8 @@ bookingRepository.save(booking);                                    // 2. insert
 ```
 
 Two requests can both run step 1 before either runs step 2: both see a free slot and both insert.
-This is not theoretical. With exactly that code and no database constraint, the 50-parallel-requests
-test below confirmed **10 bookings for the same slot, in each of 3 runs** (local run, 2026-12-02).
-Ten is the size of the connection pool: every transaction that got a connection at the same time
-checked, saw nothing and inserted.
+This is not theoretical: with exactly that code and no database constraint, 50 simultaneous
+requests for one slot confirmed between 2 and 10 bookings (see [Numbers](#numbers)).
 
 SlotGuard puts the rule in PostgreSQL instead, as an exclusion constraint:
 
@@ -49,10 +102,37 @@ ALTER TABLE booking ADD CONSTRAINT booking_no_overlap
 - It rejects any **overlap** for the same provider, not only equal start times: 10:00–11:00 and
   10:30–11:30 conflict, while back-to-back 10:00–11:00 and 11:00–12:00 do not (`'[)'` is half-open).
 - Only `CONFIRMED` rows count, so cancelling a booking frees its time.
-- When two transactions insert conflicting rows, the second **waits** for the first one to finish,
-  then fails with SQLState `23P01`. The persistence adapter translates exactly that constraint into
-  `SlotAlreadyTakenException`, which the API returns as `409` with
+- The losing `INSERT` fails with SQLState `23P01`. The persistence adapter translates exactly that
+  constraint into `SlotAlreadyTakenException`, which the API returns as `409` with
   `type: urn:slotguard:problem:slot-already-taken`.
+
+### The deadlock the constraint caused on its own
+
+The first version relied on the constraint alone, and its 50-request test passed in CI. Repeating
+that test 20 times showed a problem: in 7 of the 20 repetitions the 49 losers got **HTTP 500 after
+about 39 seconds** instead of an immediate 409. There was still exactly one booking: the guarantee
+held, but the answer and the latency were wrong.
+
+The cause is how PostgreSQL checks an exclusion constraint: it adds the new index entry first and
+only then looks for conflicting entries. When two overlapping `INSERT`s run at the same instant, each
+finds the other's uncommitted entry and waits for the other transaction to finish: a deadlock.
+PostgreSQL detects it after `deadlock_timeout` (1 s) and aborts one transaction (SQLState `40P01`),
+the same wait forms again among the remaining ones, and while all 10 pooled connections were stuck
+in that loop the other requests gave up waiting for a connection (30 s).
+
+The fix: before its `INSERT`, a booking transaction takes a PostgreSQL advisory lock for that
+provider, held until commit:
+
+```sql
+SELECT pg_advisory_xact_lock(hashtextextended(provider_id::text, 0));
+```
+
+Inserts for the same provider now run one after another, so the second `INSERT` finds the first
+booking already committed and fails at once with `23P01`. Result: 20 of 20 repetitions with one
+`201` and 49 `409`, in 93–172 ms for all 50 requests. Bookings of other providers never wait for
+each other. The lock does not replace the constraint: without the constraint, two queued inserts
+would both succeed. If some future code inserted a booking without the lock, the worst case would be
+the slow 500 again, never a double booking.
 
 ```mermaid
 sequenceDiagram
@@ -63,29 +143,29 @@ sequenceDiagram
     participant DB as PostgreSQL
     A->>API: POST /bookings (Tue 10:00)
     B->>API: POST /bookings (Tue 10:00)
-    API->>DB: INSERT booking (A) in tx 1
-    API->>DB: INSERT booking (B) in tx 2
-    Note over DB: tx 2 conflicts with tx 1's uncommitted row:<br/>it waits on the exclusion index
-    DB-->>API: tx 1 COMMIT ok
+    API->>DB: tx 1: advisory lock (provider) - granted
+    API->>DB: tx 2: advisory lock (provider) - waits
+    API->>DB: tx 1: INSERT booking (A)
+    DB-->>API: tx 1 COMMIT ok, lock released
     API-->>A: 201 Created
+    API->>DB: tx 2: lock granted, INSERT booking (B)
     DB-->>API: tx 2 fails: 23P01 booking_no_overlap
     API-->>B: 409 slot-already-taken (ProblemDetail)
 ```
 
-Business rules that do not depend on other bookings stay in Java and answer `422`: the start must be
-in the future (checked against the injected `Clock`), on the 15-minute grid, and the whole booking
-must fit in one of the provider's availability windows. The client sends only `startAt`; the end is
-computed from the offering's duration, so a booking with the wrong length cannot be requested.
-
 **Tests** (`BookingConcurrencyIntegrationTest`, Testcontainers PostgreSQL, real HTTP):
 50 requests for the same slot are released together with a `CountDownLatch` → exactly one `201`,
-49 `409`, one `CONFIRMED` row. The same holds for 50 requests split between two overlapping times.
-Two parallel cancels of one booking → one `200`, one `409` (optimistic locking with `@Version`).
+49 `409`, one `CONFIRMED` row, repeated 5 times per build because the deadlock was a race. The same
+holds for 50 requests split between two overlapping times. Two parallel cancels of one booking →
+one `200`, one `409` (optimistic locking with `@Version`).
 
-Other choices: a pessimistic lock (`SELECT ... FOR UPDATE` on the provider) would also work but
-serializes every booking of a provider, even for unrelated times, and relies on every code path
-remembering to take it. Optimistic locking cannot help here, because the conflicting booking is a
-*new* row: there is no existing version to compare.
+Other choices:
+- *Check inside a lock, no constraint* (the same lock, then "is it free?" in Java) is correct only
+  as long as every code path takes the lock. The constraint holds for any writer, including a manual
+  SQL fix, so it stays the guarantee and the lock is only there to make losing fast.
+- *Retry on deadlock* instead of the lock would still pay 1 s per deadlock while holding connections.
+- *Optimistic locking* cannot help: the conflicting booking is a *new* row, there is no existing
+  version to compare.
 
 ## Authentication
 
@@ -147,8 +227,8 @@ on purpose.
 **Why:** only the provider who owns an offering can edit it, so a real conflict means one person
 editing from two tabs at once. Losing one of those edits is acceptable, and nothing else depends on
 the offering's details at that moment. Optimistic locking is kept where a lost update would cause
-harm: the `booking` table (coming with the booking milestone) gets a `version` column, so a
-cancellation cannot silently overwrite a concurrent change.
+harm: the `booking` table has a `version` column, so a cancellation cannot silently overwrite a
+concurrent change.
 
 **If this ever needs to change:** add a `version bigint NOT NULL DEFAULT 0` column in a new Flyway
 migration, map it with `@Version` on the JPA entity, return it to clients (as an `ETag` or a field)
@@ -156,8 +236,52 @@ and require it on `PUT`. A stale version then raises `OptimisticLockingFailureEx
 the persistence adapter translates into a `ConflictException`: HTTP 409 with a ProblemDetail, so
 the client can reload and retry.
 
+## Numbers
+
+Measured on the development machine (Windows 11, Docker Desktop, PostgreSQL 16 in Testcontainers,
+HikariCP pool of 10 connections) on 2026-12-02. Load numbers (k6) come with the deploy milestone.
+
+### Double booking: 50 simultaneous requests for one slot
+
+| Code | `booking_no_overlap` | Confirmed bookings for the slot | Responses |
+|---|---|---|---|
+| `if (free) insert` | dropped | **2, 7, 8** (3 runs) | one `201` per confirmed booking, `409` for the rest |
+| `if (free) insert` | present | **1** (3 runs) | 1 × `201`, 49 × `409` |
+| SlotGuard (no `if`) | present | **1** (every run) | 1 × `201`, 49 × `409` |
+
+Without the constraint the count changes from run to run (earlier runs during development gave 5,
+6, 7 and 10), because it depends on how many checks run before the first commit. It can never go
+above the pool size: a new transaction only gets a connection after another one has finished, and
+in this experiment that means a booking is already committed and visible to its check.
+
+Reproduce (prints lines starting with `[experiment]`):
+
+```bash
+./mvnw test -Dtest=DoubleBookingExperimentTest -Dslotguard.experiments=true
+```
+
+`DoubleBookingExperimentTest` swaps the booking repository for one that checks before inserting
+(a test bean; the HTTP, service and transaction path is the production one) and drops the
+constraint for the first scenario. It runs in its own Spring context and PostgreSQL container and is
+skipped by `./mvnw verify`, because it asserts that a race happens.
+
+### Deadlocks: constraint alone vs. constraint + advisory lock
+
+The official 50-request test, repeated 20 times in one JVM:
+
+| Version | Outcome of the 20 repetitions | Time for the 50 requests |
+|---|---|---|
+| Constraint only | 13 × (1 `201`, 49 `409`); **7 × (1 `201`, 49 `500`)** | 65–93 ms; the failures ~39 s |
+| Constraint + per-provider advisory lock | 20 × (1 `201`, 49 `409`) | 93–172 ms |
+
+Reproduce the first row by removing the `lockBookingsOfProvider` call in
+`BookingPersistenceAdapter.insert` and raising `@RepeatedTest(5)` to 20 in
+`BookingConcurrencyIntegrationTest`.
+
 ## Tests
 
 ```bash
 ./mvnw verify                     # unit, architecture (ArchUnit) and integration tests (Testcontainers)
 ```
+
+The 2 skipped tests are the opt-in experiment described in [Numbers](#numbers).
