@@ -26,6 +26,11 @@ class ProviderPersistenceAdapter implements ProviderRepository {
     }
 
     @Override
+    public Optional<Provider> findBySlug(String slug) {
+        return repository.findBySlug(slug).map(ProviderJpaEntity::toDomain);
+    }
+
+    @Override
     public Optional<Provider> findByIdForUpdate(UUID id) {
         return repository.findByIdForUpdate(id).map(ProviderJpaEntity::toDomain);
     }

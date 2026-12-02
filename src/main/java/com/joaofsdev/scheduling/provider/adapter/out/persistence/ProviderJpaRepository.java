@@ -10,6 +10,8 @@ import org.springframework.data.repository.query.Param;
 
 interface ProviderJpaRepository extends JpaRepository<ProviderJpaEntity, UUID> {
 
+    Optional<ProviderJpaEntity> findBySlug(String slug);
+
     /** PESSIMISTIC_WRITE becomes SELECT ... FOR UPDATE in PostgreSQL. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from ProviderJpaEntity p where p.id = :id")

@@ -8,6 +8,8 @@ public interface ProviderRepository {
 
     Optional<Provider> findById(UUID id);
 
+    Optional<Provider> findBySlug(String slug);
+
     /**
      * Loads the provider and locks its row (SELECT ... FOR UPDATE) until the transaction ends.
      * Used to serialize writes that replace a whole set of the provider's rows.
