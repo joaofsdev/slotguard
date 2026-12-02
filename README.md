@@ -61,6 +61,7 @@ not exist, so trying ids reveals nothing. Pages hold at most 100 items.
 | 409 | `booking-modified-concurrently` | The booking changed between read and write (`@Version`) |
 | 409 | `email-already-registered`, `slug-already-taken` | Unique index |
 | 409 | `data-conflict` | Any other integrity violation (fallback) |
+| 503 | `temporarily-unavailable` | Booking only: a database lock was not obtained within 2 s, or a deadlock. Comes with `Retry-After: 1`; the same request may succeed |
 | 422 | `start-in-the-past` | The requested start is not in the future |
 | 422 | `outside-availability` | Off the 15-minute grid, or not fully inside an availability window |
 | 422 | `invalid-time-range` | `to` is not after `from` |
@@ -120,19 +121,25 @@ PostgreSQL detects it after `deadlock_timeout` (1 s) and aborts one transaction 
 the same wait forms again among the remaining ones, and while all 10 pooled connections were stuck
 in that loop the other requests gave up waiting for a connection (30 s).
 
-The fix: before its `INSERT`, a booking transaction takes a PostgreSQL advisory lock for that
-provider, held until commit:
+The fix ([ADR 0001](docs/adr/0001-serialize-booking-inserts-per-provider.md)): before its
+`INSERT`, a booking transaction takes a PostgreSQL advisory lock for that provider, held until commit:
 
 ```sql
-SELECT pg_advisory_xact_lock(hashtextextended(provider_id::text, 0));
+SET LOCAL lock_timeout = '2s';
+SELECT pg_advisory_xact_lock(1, hashtext(provider_id::text));  -- namespace 1 = booking inserts
 ```
 
 Inserts for the same provider now run one after another, so the second `INSERT` finds the first
 booking already committed and fails at once with `23P01`. Result: 20 of 20 repetitions with one
 `201` and 49 `409`, in 93–172 ms for all 50 requests. Bookings of other providers never wait for
 each other. The lock does not replace the constraint: without the constraint, two queued inserts
-would both succeed. If some future code inserted a booking without the lock, the worst case would be
-the slow 500 again, never a double booking.
+would both succeed.
+
+No lock wait can hold a connection for long: `lock_timeout` stops any wait after 2 s. If that
+happens (`55P03`), or a deadlock still occurs for some other reason (`40P01`), the API answers
+`503 temporarily-unavailable` with `Retry-After: 1`, because the slot may be free and the same request
+may succeed. `BookingLockFailureIntegrationTest` produces both errors for real with a second
+database connection.
 
 ```mermaid
 sequenceDiagram

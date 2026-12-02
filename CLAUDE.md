@@ -47,7 +47,7 @@ Rules enforced by `ArchitectureTest`:
 - One service per aggregate implements that aggregate's input port (e.g. `OfferingService implements
   ManageOfferingsUseCase`), instead of one class per use case.
 - Errors: throw `ResourceNotFoundException` (404), `BusinessRuleException` (422), `ConflictException` (409),
-  `UnauthenticatedException` (401) from `shared.error`, with a stable kebab-case `code`. `GlobalExceptionHandler` turns them into ProblemDetail
+  `UnauthenticatedException` (401), `TemporarilyUnavailableException` (503 + `Retry-After`) from `shared.error`, with a stable kebab-case `code`. `GlobalExceptionHandler` turns them into ProblemDetail
   with `type = urn:slotguard:problem:<code>`. Bean Validation errors are 400 with an `errors` array.
 - 401/403 from the filter chain are written by `SecurityProblemHandler` (same ProblemDetail format).
 - Roles are checked by URL in `SecurityConfig`; ownership is checked in the services. A resource the
@@ -55,8 +55,10 @@ Rules enforced by `ArchitectureTest`:
   are never confirmed to exist.
 - Booking overlap is decided only by the `booking_no_overlap` exclusion constraint (23P01 →
   `SlotAlreadyTakenException` → 409). Never add a Java "is it free?" check before the insert as a guarantee.
-  Keep the per-provider `pg_advisory_xact_lock` in `BookingPersistenceAdapter.insert`: without it,
-  simultaneous overlapping inserts deadlock (40P01) and losers get a 500 after ~39 s (README, "Numbers").
+  Keep the per-provider advisory lock in `BookingPersistenceAdapter.insert` (ADR 0001): without it,
+  simultaneous overlapping inserts deadlock (40P01). Order inside the booking transaction:
+  `SET LOCAL lock_timeout = '2s'` → advisory lock → booking INSERT → outbox INSERT (M4).
+  Lock failures (40P01, 55P03, see `LockFailures`) become 503 `temporarily-unavailable`.
 - 409 = valid request blocked by the current state of what it targets (or a race); 422 = the request
   itself breaks a rule. The full list of codes is in the README ("409 or 422?"); keep it up to date.
 - Slots: turn each availability window into a real [start, end) of instants first, then step in real
@@ -76,6 +78,20 @@ Rules enforced by `ArchitectureTest`:
 - Flyway owns the schema (`ddl-auto=validate`). Never edit an applied migration; add a new `V{n}__…sql`.
   Name every constraint. Use the `migracao-flyway` skill.
 - Do not add technology that was not asked for (Kafka, Redis, microservices, frontend). Suggest and wait.
+
+## Advisory locks
+
+Always the two-key, transaction-scoped form: `pg_advisory_xact_lock(<namespace>, hashtext(<id>::text))`.
+The namespace says what kind of thing is locked; register it in `shared.persistence.AdvisoryLockNamespaces`
+and in this table, and never reuse a number. Set a `lock_timeout` in transactions that wait on one.
+
+| Namespace | Constant | Key | Held by |
+|---|---|---|---|
+| 1 | `BOOKING_INSERT` | `hashtext(provider_id::text)` | Booking insert transaction (ADR 0001) |
+
+## Decisions
+
+Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, consequences, alternatives).
 
 ## Tests
 
