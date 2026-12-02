@@ -32,7 +32,8 @@ com.joaofsdev.scheduling
 │       └── out/…        persistence (JPA entities stay package-private here), messaging…
 └── shared/              error (domain exceptions), web (ProblemDetail advice), time (Clock),
                          security, config, persistence, paging, messaging (exchanges),
-                         outbox (OutboxWriter, OutboxRelay). shared depends on no module.
+                         outbox (OutboxWriter, OutboxRelay, TraceParent), observability (Tracer, Spans).
+                         shared depends on no module.
 ```
 
 Rules enforced by `ArchitectureTest`:
@@ -80,6 +81,14 @@ Rules enforced by `ArchitectureTest`:
 - Consumers are idempotent: `processed_message` insert with `ON CONFLICT DO NOTHING` in the same
   transaction as the work; failures are retried 4 times, then go to the module's DLQ. Event order is
   not guaranteed: a consumer never lets an older event undo a newer one (a booking's `CANCELLED` is final).
+- Tracing: the OpenTelemetry Java agent does HTTP/JDBC/RabbitMQ. Manual spans only where the agent
+  cannot know (`booking.create`, `outbox.relay`), through the injected `Tracer`; attributes are ids only,
+  never e-mail or names. A `DomainException` (409/422) is an attribute (`slotguard.problem`), not an
+  error status (`Spans.recordFailure`). The outbox stores the W3C `traceparent` and the relay restores
+  it as parent (ADR 0004). Relay polls run unsampled; `OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED=false`
+  must be set wherever the agent runs (pom for `spring-boot:run`, Dockerfile/render.yaml in M6).
+- Metrics: Micrometer, names `slotguard.<area>.<what>`, no high-cardinality tags (no ids). Never end a
+  counter name with `.created` (Prometheus drops the `_created` suffix). Logs are JSON (Logstash format).
 - Secrets: only from env vars (`JWT_SECRET`). Tests use the fixed test key in `application-test.yml`
   and `AuthApi.PASSWORD`. Never log passwords, tokens or token hashes.
 - Aggregates reference each other by id (no `@ManyToOne`). IDs are UUIDs generated in the domain.
@@ -121,6 +130,10 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
   `OutboxRelay.publishPending()` yourself, and use `Eventually.within(...)` for consumer results.
   `ProductionWiringIntegrationTest` turns it on, with the Resend sender against `FakeResendApi`,
   in its own context.
+- Tests run without the agent. `TestTracingConfiguration` replaces the OpenTelemetry bean with an
+  in-memory SDK: assert manual spans with the inherited `spans` exporter (reset before each test).
+  Prometheus export is on in `application-test.yml`; counters are shared by the whole run, so compare
+  before/after. Logs are plain text in tests.
 - `DoubleBookingExperimentTest` is opt-in (`-Dslotguard.experiments=true`), so `verify` reports it as
   2 skipped tests. It produces the README's numbers; do not make it part of the normal build.
 - `TestTokens.asProvider(id)` / `asCustomer(id)` authenticate MockMvc requests without a real token.

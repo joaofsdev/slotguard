@@ -20,6 +20,8 @@ cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Health: http://localhost:8080/actuator/health
 - RabbitMQ management (queues, dead letter queue): http://localhost:15672 (guest/guest)
+- Grafana (traces in Tempo): http://localhost:3000
+- Metrics: http://localhost:8080/actuator/prometheus
 
 ## Bookings
 
@@ -261,6 +263,75 @@ been sent through the real Resend service.
   never deleted. A scheduled cleanup comes in a later milestone:
   - published outbox rows older than a few days;
   - `processed_message` rows older than the longest time a message can still be redelivered.
+
+## Observability: one trace from the request to the notification
+
+The OpenTelemetry Java agent traces HTTP, JDBC and RabbitMQ without code changes. The outbox would
+break the trace: the relay publishes later, on another thread. So the trace is saved with the event
+and restored by the relay ([ADR 0004](docs/adr/0004-trace-context-through-the-outbox.md)). One booking
+is one trace. This is the real span tree of a booking, from local Tempo (repeated framework spans
+trimmed):
+
+```text
+POST /api/v1/bookings                                  SERVER    (agent)
+├─ booking.create                                      INTERNAL  (manual: booking.id, provider.id, offering.id)
+│  ├─ SELECT offering / provider / weekly_availability CLIENT
+│  ├─ SELECT pg_advisory_xact_lock(...)                CLIENT
+│  ├─ INSERT booking                                   CLIENT
+│  ├─ INSERT outbox_event   (saves the traceparent)    CLIENT
+│  └─ outbox.relay                                     INTERNAL  (manual, ~1 s later, other thread; parent restored)
+│     ├─ slotguard.events publish                      PRODUCER  (agent; trace goes into the message headers)
+│     │  └─ booking.confirmed process                  CONSUMER  (agent, notification module)
+│     │     ├─ INSERT processed_message                CLIENT
+│     │     ├─ SELECT user_account                     CLIENT
+│     │     └─ INSERT notification_log                 CLIENT
+│     └─ Channel.waitForConfirms                       CLIENT
+└─ Transaction.commit
+```
+
+<!-- Screenshot of this trace in Grafana: docs/images/trace.png (added with the final README). -->
+
+- **Manual spans only where the agent cannot know:** `booking.create` and `outbox.relay`. Attributes
+  are ids only, never an e-mail or a name. A refused booking (409, 422) is not an error of the system:
+  it gets `slotguard.problem` = its problem code (searchable with TraceQL
+  `{ span.slotguard.problem = "slot-already-taken" }`). Failures (including 503) set the error status.
+- **The relay's polls are not traced.** Otherwise there would be a trace every second, mostly an
+  empty `SELECT`. Each poll runs under a "not sampled" context, so the agent records nothing under
+  it; each event's `outbox.relay` span is still recorded, because its parent is the event's trace.
+- **Logs are JSON** (Logstash field names), one object per line. With the agent attached, every line
+  written inside a trace carries `trace_id` and `span_id`, so a log line leads to its trace and back.
+- **Metrics** at `/actuator/prometheus`, next to the standard JVM, HTTP and pool metrics:
+
+  | Metric | Meaning |
+  |---|---|
+  | `slotguard_bookings_confirmed_total` | Bookings created, counted when their transaction commits |
+  | `slotguard_bookings_conflicts_total` | Bookings refused because the slot was already taken (409) |
+  | `slotguard_outbox_pending` | Events not yet published. Should stay near 0; a value that keeps growing means the broker is down or the relay is stuck |
+
+- **Configuration is environment variables only:**
+
+  | Variable | Value |
+  |---|---|
+  | `OTEL_SERVICE_NAME` | `slotguard` |
+  | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to send traces. Local default `http://localhost:4318` (the otel-lgtm container) |
+  | `OTEL_EXPORTER_OTLP_HEADERS` | Credentials for Grafana Cloud (secret; not needed locally) |
+  | `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `none`: metrics are scraped from Prometheus, logs go to stdout |
+  | `OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED` | `false`: keeps the relay's polls out of the traces |
+
+  `./mvnw spring-boot:run` attaches the agent (`target/otel/opentelemetry-javaagent.jar`, version
+  pinned in `pom.xml`) and sets these for local use.
+- **See it locally:** start the app, make a booking, open Grafana at http://localhost:3000, then
+  Explore → Tempo → TraceQL `{ name = "booking.create" }`.
+- **What the build tests, and what it does not:** tests run without the agent and use an in-memory
+  OpenTelemetry SDK. They prove that the `traceparent` saved with the event is the `booking.create`
+  span, that `outbox.relay` is its child, that a missing or broken value starts a new trace, and that
+  no attribute holds personal data. They also check the three metrics. The agent's own spans (HTTP,
+  JDBC, RabbitMQ, the consumer) were checked by hand, with agent 2.34.0 and the local otel-lgtm
+  stack, as shown above.
+- **Remaining noise in the traces:** startup work (Flyway, schema validation, queue declarations)
+  appears once per start. The connection pool's periodic connection checks
+  (`HikariPool-1:housekeeper`) appear as a few tiny traces per minute. Each consumed message leaves a
+  separate one-span `basic.ack` trace.
 
 ## Authentication
 
