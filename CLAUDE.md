@@ -143,5 +143,5 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 
 ## Milestones
 
-M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability · M6 deploy + numbers.
+M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers.
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
