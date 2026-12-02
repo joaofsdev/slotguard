@@ -8,6 +8,26 @@ spring:
     compose:
       # Turned on only in the dev profile (application-dev.yml).
       enabled: false
+  rabbitmq:
+    # Wait for the broker to confirm every publish (the outbox relay marks an event as published
+    # only after the ack), and get unroutable messages back instead of losing them silently.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: auto      # ack after the listener returns, i.e. after its transaction commits
+        default-requeue-rejected: false # a rejected message goes to the dead letter queue, not back to the queue
+        prefetch: 10
+        retry:
+          # Stateless retry inside the consumer: 4 attempts (waits 1 s, 2 s, 4 s), then the message is
+          # rejected and RabbitMQ moves it to the dead letter queue.
+          enabled: true
+          max-attempts: 4
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 4s
   jpa:
     open-in-view: false # no lazy loading from controllers: each transaction ends in the use case
     hibernate:
@@ -26,6 +46,17 @@ slotguard:
   booking:
     # Possible start times inside an availability window: window start, then every 15 minutes.
     slot-step: 15m
+  outbox:
+    relay:
+      enabled: true
+      interval: 1s        # pause between two relay runs
+      batch-size: 50      # events locked and published per run
+      confirm-timeout: 5s # how long to wait for the broker's ack before retrying the event later
+  notification:
+    sender: log # 'log' (default: writes a log line) or 'resend' (real e-mail, needs RESEND_API_KEY)
+    resend:
+      api-key: ${RESEND_API_KEY:}
+      from: SlotGuard <onboarding@resend.dev>
   auth:
     refresh-token-ttl: 14d
     # BCrypt cost factor: each +1 doubles the time to hash (and to brute-force) a password.

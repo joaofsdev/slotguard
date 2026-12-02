@@ -1,4 +1,18 @@
+spring:
+  rabbitmq:
+    listener:
+      simple:
+        retry:
+          initial-interval: 50ms # same 4 attempts as production, without waiting 7 s per failing message
+          max-interval: 200ms
+
 slotguard:
+  outbox:
+    relay:
+      # Tests call OutboxRelay.publishPending() themselves: deterministic, and no event of one test is
+      # published while the next test is truncating tables.
+      enabled: false
+      confirm-timeout: 2s
   security:
     jwt:
       # Test-only key (base64 of a fixed 32-byte string). Not a secret: never used outside tests.

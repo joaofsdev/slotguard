@@ -1,8 +1,10 @@
 package com.joaofsdev.scheduling.booking.application;
 
 import com.joaofsdev.scheduling.booking.application.port.in.BookingUseCase;
+import com.joaofsdev.scheduling.booking.application.port.out.BookingEventPublisher;
 import com.joaofsdev.scheduling.booking.application.port.out.BookingRepository;
 import com.joaofsdev.scheduling.booking.domain.Booking;
+import com.joaofsdev.scheduling.booking.domain.BookingEvent;
 import com.joaofsdev.scheduling.booking.domain.SlotCalculator;
 import com.joaofsdev.scheduling.booking.domain.TimeSlot;
 import com.joaofsdev.scheduling.provider.application.port.in.ProviderScheduleQuery;
@@ -24,13 +26,15 @@ import org.springframework.transaction.annotation.Transactional;
 public class BookingService implements BookingUseCase {
 
     private final BookingRepository bookings;
+    private final BookingEventPublisher events;
     private final ProviderScheduleQuery schedules;
     private final SlotCalculator calculator;
     private final Clock clock;
 
-    public BookingService(BookingRepository bookings, ProviderScheduleQuery schedules, BookingProperties properties,
-                          Clock clock) {
+    public BookingService(BookingRepository bookings, BookingEventPublisher events, ProviderScheduleQuery schedules,
+                          BookingProperties properties, Clock clock) {
         this.bookings = bookings;
+        this.events = events;
         this.schedules = schedules;
         this.calculator = new SlotCalculator(properties.slotStep());
         this.clock = clock;
@@ -42,6 +46,9 @@ public class BookingService implements BookingUseCase {
      * between such a check and the insert another request could take the slot. The insert is the
      * check: the exclusion constraint rejects an overlap atomically, and the adapter turns that
      * into SlotAlreadyTakenException (409).
+     *
+     * <p>Order inside the transaction: provider lock and booking INSERT (in the repository), then the
+     * outbox INSERT. Both rows commit together or not at all; nothing is sent to RabbitMQ here.
      */
     @Override
     @Transactional
@@ -57,6 +64,7 @@ public class BookingService implements BookingUseCase {
 
         Booking booking = Booking.confirm(offering.providerId(), offering.id(), command.customerId(), requested, now);
         bookings.insert(booking);
+        events.publish(BookingEvent.confirmed(booking, schedule.provider().timeZone(), now));
         return booking;
     }
 
@@ -70,8 +78,11 @@ public class BookingService implements BookingUseCase {
     @Transactional
     public Booking cancel(UUID userId, UUID bookingId) {
         Booking booking = findVisibleTo(userId, bookingId);
-        booking.cancel(clock.instant());
+        Instant now = clock.instant();
+        booking.cancel(now);
         bookings.update(booking);
+        ZoneId providerZone = schedules.scheduleById(booking.providerId()).provider().timeZone();
+        events.publish(BookingEvent.cancelled(booking, providerZone, now));
         return booking;
     }
 
