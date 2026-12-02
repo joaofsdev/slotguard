@@ -45,10 +45,22 @@ attempted once. Without the lock: 800 messages.
 - Delivery is **at least once**: a crash after the broker's ack and before the relay's commit
   publishes the event again. Consumers must be idempotent.
 - Latency: a notification leaves up to one relay interval (1 s) after the booking.
-- The relay holds row locks while talking to the broker. That is intended (the locks are the
-  coordination), and bounded: one batch, 5 s confirm timeout.
-- Ordering is best effort (oldest first). An event that fails can be overtaken by a later one, so
-  consumers must not rely on order.
+- **An exception to the rule "no network calls inside a database transaction"** (CLAUDE.md). The
+  relay publishes, and waits for the broker's confirms, while its transaction holds the row locks.
+  This is on purpose. The locks are what keep other relays off these rows until `published_at` is
+  written. Committing before publishing would release them, and another relay could publish the
+  same events again.
+
+  The cost is bounded: one batch of 50 and a 5 s confirm timeout. The locks block nobody else:
+  booking transactions only insert new rows, and other relays skip locked ones.
+- **Ordering is best effort** (oldest first). A later event for the same booking can overtake an
+  earlier one: two relays run in parallel, one event is rejected by the broker and retried on the
+  next run, or an event comes back from the dead letter queue. Consumers must not rely on order:
+  - every event is self-contained;
+  - a consumer never lets an older event undo a newer one (for a booking, `CANCELLED` is final;
+    `occurredAt` tells which event is newer).
+
+  ADR 0003 and the README ("Known limitations") apply this to the notification consumer.
 - The table grows: published rows should be deleted after some days (not implemented yet).
 
 ## Alternatives considered

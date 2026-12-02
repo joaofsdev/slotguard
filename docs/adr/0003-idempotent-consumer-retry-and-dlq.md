@@ -35,10 +35,12 @@ module (`UserContactQuery`) for the e-mail at sending time.
 
 ## Consequences
 
-- The send (an HTTP call for real e-mail) happens **inside** the database transaction. If it ran
-  after the commit, a failed send would be lost (the message would already be marked processed).
-  The cost: a connection is held during the call, so the HTTP client has short timeouts (2 s connect,
-  5 s read).
+- **An exception to the rule "no network calls inside a database transaction"** (CLAUDE.md). The
+  send (an HTTP call, for real e-mail) happens inside the transaction that records the message as
+  processed. If it ran after the commit, a failed send would be lost: the message would already be
+  marked processed and acknowledged, so the retry would see a duplicate and skip it. The cost: a
+  database connection is held during the call, so the HTTP client has short timeouts (2 s to
+  connect, 5 s to read).
 - **The risk that remains:** the e-mail is sent and then the commit fails (database down, process
   killed). The message is redelivered, is not recorded as processed, and the e-mail goes out again.
   With Resend, the `Idempotency-Key` header (the message id) makes the provider drop that copy for
@@ -46,6 +48,10 @@ module (`UserContactQuery`) for the e-mail at sending time.
   accept a rare duplicate over a lost confirmation.
 - Stateless retry blocks the consumer thread during the waits (up to 7 s per failing message), and
   the waits do not survive a restart. Fine at this volume.
+- **Events can arrive out of order** (ADR 0002). Deduplication does not help here: the two events
+  have different ids. The consumer must not let an older event undo a newer one. For notifications,
+  this means skipping a confirmation when a cancellation of the same booking was already sent
+  (`notification_log` has it). Not implemented yet; the README lists it under known limitations.
 - `processed_message` grows by one row per message; rows older than the broker's maximum
   redelivery window could be deleted (not implemented yet).
 

@@ -214,17 +214,53 @@ flowchart LR
   rejected into `notification.booking-events.dlq` for a person to inspect.
 - **No personal data in events.** Payloads carry ids and times. The consumer asks the auth module for
   the e-mail address when it sends.
-- **The external effect is not transactional, and this is the risk that remains.** The e-mail is
-  sent inside the consumer's transaction (sent after the commit, a failure would lose it). If the
-  e-mail goes out and the commit then fails, the redelivered message sends it again. The Resend
-  sender passes the message id as `Idempotency-Key`, so Resend drops that copy; a provider without
-  idempotency keys could deliver a duplicate. A rare duplicate is preferred over a lost confirmation.
-- **Not guaranteed: ordering.** Events are published oldest first, but one that fails can be
-  overtaken by a later one. **Not implemented yet:** deleting old published outbox rows and old
-  `processed_message` rows.
+- **The external effect is not transactional, and this is the risk that remains.** Sending an
+  e-mail cannot be rolled back, so no database transaction can cover it. The consumer sends inside
+  its transaction and acknowledges the message only after the commit:
+  - *Send fails:* the transaction rolls back (including `processed_message`), the message is retried,
+    and after 4 failures it waits in the dead letter queue. Nothing is lost silently.
+  - *Send succeeds, then the commit fails* (database down, process killed between the two): the
+    message is redelivered, is not recorded as processed, and the e-mail is sent **again**.
+    - With **Resend** (the real sender here), the request carries the message id as
+      `Idempotency-Key`, and Resend drops a repeat of the same key within 24 hours: the customer
+      gets one e-mail.
+    - With **a provider that has no idempotency key**, the customer receives the same e-mail twice.
+      Nothing on our side can prevent that.
+
+  This is a deliberate choice: a rare duplicate is better than a lost booking confirmation.
 
 The default `NotificationSender` only writes a log line (ids, never the address). Real e-mail:
-`SLOTGUARD_NOTIFICATION_SENDER=resend` and `RESEND_API_KEY`.
+`SLOTGUARD_NOTIFICATION_SENDER=resend` and `RESEND_API_KEY`. **Not validated end to end:** the
+Resend sender is tested against a local fake of Resend's HTTP API, both on its own and in a full
+application context with `sender=resend` (`ProductionWiringIntegrationTest`), but no e-mail has
+been sent through the real Resend service.
+
+### Known limitations
+
+- **Event order is not guaranteed.** The relay publishes oldest first, but a later event can
+  overtake an earlier one for the same booking:
+  - two app instances run their relays at the same time, and the one holding `booking.cancelled`
+    publishes before the one holding `booking.confirmed`;
+  - the broker rejects `booking.confirmed` while accepting the `booking.cancelled` sent after it,
+    so the confirmation goes out on the next relay run;
+  - `booking.confirmed` fails 4 times, goes to the dead letter queue, and is moved back after the
+    cancellation was handled.
+
+  **How a consumer must handle it:** never assume an event's predecessor was processed, and never
+  let an older event undo a newer one.
+  - Every event is self-contained (a cancellation carries the customer, the start time and the time
+    zone), so a cancellation that arrives first can be notified on its own.
+  - `CANCELLED` is final, and `occurredAt` says which event is newer. A consumer that keeps state per
+    booking ignores a `booking.confirmed` that arrives after a `booking.cancelled` for the same
+    booking.
+
+  The notification consumer does not do this check yet. If a confirmation is overtaken, the customer
+  gets "cancelled" and then "confirmed". The fix: before sending a confirmation, skip it when
+  `notification_log` already has a `BOOKING_CANCELLED` for that booking.
+- **Tables grow without bound.** Published `outbox_event` rows and `processed_message` rows are
+  never deleted. A scheduled cleanup comes in a later milestone:
+  - published outbox rows older than a few days;
+  - `processed_message` rows older than the longest time a message can still be redelivered.
 
 ## Authentication
 

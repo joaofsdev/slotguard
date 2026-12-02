@@ -71,12 +71,15 @@ Rules enforced by `ArchitectureTest`:
   translate the specific constraint with `ConstraintViolations.isViolationOf(ex, "<constraint_name>")`.
 - Slow work (BCrypt, network calls) stays outside DB transactions; use `TransactionTemplate` when a
   use case needs both (see `AuthService`). Two deliberate exceptions: the outbox relay publishes while
-  holding its row locks (ADR 0002) and the notification consumer sends inside its transaction (ADR 0003).
+  holding its row locks, because those locks keep other relays off the rows until `published_at` is
+  written (ADR 0002); the notification consumer sends inside its transaction, because a send after
+  the commit would be lost if it failed (ADR 0003). Both keep strict timeouts.
 - Events: a use case calls its module's event port (e.g. `BookingEventPublisher`); the adapter writes
   the outbox with `OutboxWriter` (`Propagation.MANDATORY`). Never publish to RabbitMQ inside a business
   transaction. Payloads: ids and times only, no personal data. Event type = routing key (`booking.confirmed`).
 - Consumers are idempotent: `processed_message` insert with `ON CONFLICT DO NOTHING` in the same
-  transaction as the work; failures are retried 4 times, then go to the module's DLQ.
+  transaction as the work; failures are retried 4 times, then go to the module's DLQ. Event order is
+  not guaranteed: a consumer never lets an older event undo a newer one (a booking's `CANCELLED` is final).
 - Secrets: only from env vars (`JWT_SECRET`). Tests use the fixed test key in `application-test.yml`
   and `AuthApi.PASSWORD`. Never log passwords, tokens or token hashes.
 - Aggregates reference each other by id (no `@ManyToOne`). IDs are UUIDs generated in the domain.
@@ -116,7 +119,8 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 - RabbitMQ runs in Testcontainers behind Toxiproxy: `broker.cut()` / `broker.restore()` simulate an
   outage. Queues are purged before each test. The scheduled relay is OFF in tests: call
   `OutboxRelay.publishPending()` yourself, and use `Eventually.within(...)` for consumer results.
-  `ScheduledRelayIntegrationTest` turns it on in its own context.
+  `ProductionWiringIntegrationTest` turns it on, with the Resend sender against `FakeResendApi`,
+  in its own context.
 - `DoubleBookingExperimentTest` is opt-in (`-Dslotguard.experiments=true`), so `verify` reports it as
   2 skipped tests. It produces the README's numbers; do not make it part of the normal build.
 - `TestTokens.asProvider(id)` / `asCustomer(id)` authenticate MockMvc requests without a real token.
