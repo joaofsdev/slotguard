@@ -45,6 +45,10 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers("/api/v1/providers/me/**").hasRole("PROVIDER")
                         .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/slots").permitAll()
+                        .requestMatchers("/api/v1/customers/me/**").hasRole("CUSTOMER")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings").hasRole("CUSTOMER")
+                        // Cancel: both roles; whether this user owns the booking is checked in the use case.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/bookings/*/cancel").hasAnyRole("CUSTOMER", "PROVIDER")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
