@@ -6,48 +6,30 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.joaofsdev.scheduling.notification.adapter.out.email.ResendNotificationSender.ResendProperties;
 import com.joaofsdev.scheduling.notification.domain.BookingNotification;
 import com.joaofsdev.scheduling.notification.domain.NotificationType;
-import com.sun.net.httpserver.HttpServer;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
+import com.joaofsdev.scheduling.support.FakeResendApi;
+import com.joaofsdev.scheduling.support.FakeResendApi.ReceivedEmail;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-/** Against a local HTTP server (the JDK's), standing in for Resend's API. */
+/** The sender alone, against a local fake of Resend's API. */
 class ResendNotificationSenderTest {
 
-    private HttpServer server;
-    private final AtomicReference<String> authorization = new AtomicReference<>();
-    private final AtomicReference<String> idempotencyKey = new AtomicReference<>();
-    private final AtomicReference<String> body = new AtomicReference<>();
-    private volatile int status = 200;
+    private FakeResendApi resend;
 
     @BeforeEach
-    void startServer() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-        server.createContext("/emails", exchange -> {
-            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            idempotencyKey.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
-            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            byte[] response = "{\"id\":\"email-1\"}".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(status, response.length);
-            exchange.getResponseBody().write(response);
-            exchange.close();
-        });
-        server.start();
+    void startFakeResend() {
+        resend = FakeResendApi.start();
     }
 
     @AfterEach
-    void stopServer() {
-        server.stop(0);
+    void stopFakeResend() {
+        resend.stop();
     }
 
     @Test
@@ -56,16 +38,18 @@ class ResendNotificationSenderTest {
 
         sender().send(notification);
 
-        assertThat(authorization.get()).isEqualTo("Bearer test-key");
-        assertThat(idempotencyKey.get()).isEqualTo(notification.idempotencyKey().toString());
-        assertThat(body.get()).contains("\"to\":[\"bob@example.com\"]", "\"subject\":\"Your booking is confirmed\"",
+        assertThat(resend.received()).hasSize(1);
+        ReceivedEmail email = resend.received().getFirst();
+        assertThat(email.authorization()).isEqualTo("Bearer test-key");
+        assertThat(email.idempotencyKey()).isEqualTo(notification.idempotencyKey().toString());
+        assertThat(email.body()).contains("\"to\":[\"bob@example.com\"]", "\"subject\":\"Your booking is confirmed\"",
                 "\"from\":\"SlotGuard <bookings@example.com>\"");
     }
 
     /** A failed send must throw, so the message is retried instead of being acked. */
     @Test
     void shouldThrowWhenResendAnswersWithAnError() {
-        status = 500;
+        resend.answerWith(500);
 
         assertThatThrownBy(() -> sender().send(notification())).isInstanceOf(RestClientException.class);
     }
@@ -73,23 +57,19 @@ class ResendNotificationSenderTest {
     @Test
     void shouldRefuseToStartWithoutAnApiKey() {
         assertThatThrownBy(() -> new ResendNotificationSender(RestClient.builder(),
-                new ResendProperties("", "SlotGuard <bookings@example.com>", baseUrl())))
+                new ResendProperties("", "SlotGuard <bookings@example.com>", resend.baseUrl())))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("RESEND_API_KEY");
     }
 
     @Test
     void shouldNotExposeTheApiKeyInToString() {
-        assertThat(new ResendProperties("test-key", "x", baseUrl()).toString()).doesNotContain("test-key");
+        assertThat(new ResendProperties("test-key", "x", resend.baseUrl()).toString()).doesNotContain("test-key");
     }
 
     private ResendNotificationSender sender() {
         return new ResendNotificationSender(RestClient.builder(),
-                new ResendProperties("test-key", "SlotGuard <bookings@example.com>", baseUrl()));
-    }
-
-    private String baseUrl() {
-        return "http://localhost:" + server.getAddress().getPort();
+                new ResendProperties("test-key", "SlotGuard <bookings@example.com>", resend.baseUrl()));
     }
 
     private static BookingNotification notification() {
