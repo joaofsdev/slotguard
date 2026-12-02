@@ -4,10 +4,10 @@ import com.joaofsdev.scheduling.provider.domain.AvailabilityWindow;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
@@ -17,14 +17,20 @@ import java.util.Objects;
  * <p>Rules:
  * <ul>
  *   <li>Windows are in the provider's local time; slots are absolute instants (UTC).</li>
- *   <li>Starts are on a grid: window start, then every {@code step} (15 min by default).</li>
+ *   <li>The window is first turned into a real interval [start, end) of instants. Starts are then
+ *       on a grid inside it: window start, then every {@code step} (15 min by default) of real time.</li>
  *   <li>A slot lasts the offering's duration in real elapsed time and must end by the window end.</li>
  * </ul>
  *
- * <p>Daylight saving time: when clocks jump forward, local times inside the gap (e.g. 02:30 in
- * New York on the spring change) do not exist and are skipped. When clocks go back, an ambiguous
- * local time (01:30 happening twice) is taken at its first occurrence (Java's default), so the
- * repeated hour is not offered twice.
+ * <p>Daylight saving time falls out of the first step, because the interval is measured in real time:
+ * <ul>
+ *   <li>Clocks jump forward (New York, 02:00 EST becomes 03:00 EDT): a 01:00-04:00 window lasts two
+ *       real hours and no slot has a local start in the missing 02:xx hour.</li>
+ *   <li>Clocks go back (02:00 EDT becomes 01:00 EST): a 01:00-02:00 window lasts two real hours and
+ *       both 01:xx hours are offered. The window start takes the first occurrence of an ambiguous
+ *       local time and the window end the last one, so the provider's whole real time is used.</li>
+ *   <li>A window boundary that falls inside the gap is moved forward by the gap (Java's default).</li>
+ * </ul>
  *
  * <p>The same candidate list serves two purposes: listing free slots, and validating a booking
  * request. A requested start is valid only if it is one of these candidates, so what the API shows
@@ -50,25 +56,18 @@ public final class SlotCalculator {
             if (window.dayOfWeek() != date.getDayOfWeek()) {
                 continue;
             }
-            LocalDateTime windowStartLocal = date.atTime(window.start());
-            LocalDateTime windowEndLocal = date.atTime(window.end());
-            Instant windowEnd = ZonedDateTime.of(windowEndLocal, zone).toInstant();
+            Instant windowStart = ZonedDateTime.of(date.atTime(window.start()), zone).toInstant();
+            Instant windowEnd = ZonedDateTime.of(date.atTime(window.end()), zone)
+                    .withLaterOffsetAtOverlap()
+                    .toInstant();
 
-            for (LocalDateTime localStart = windowStartLocal; localStart.isBefore(windowEndLocal);
-                 localStart = localStart.plus(step)) {
-                ZonedDateTime zonedStart = ZonedDateTime.of(localStart, zone);
-                if (!zonedStart.toLocalDateTime().equals(localStart)) {
-                    continue; // inside a DST gap: Java moved it forward, this local time does not exist
-                }
-                Instant start = zonedStart.toInstant();
-                Instant end = start.plus(duration);
-                if (end.isAfter(windowEnd)) {
-                    break; // later starts end even later
-                }
-                slots.add(new TimeSlot(start, end));
+            for (Instant start = windowStart; !start.plus(duration).isAfter(windowEnd); start = start.plus(step)) {
+                slots.add(new TimeSlot(start, start.plus(duration)));
             }
         }
-        return slots;
+        // Two windows can cover the same real time when they touch at a repeated local time
+        // (00:00-01:30 and 01:30-03:00 on the day clocks fall back): list each slot once, in order.
+        return slots.stream().distinct().sorted(Comparator.comparing(TimeSlot::start)).toList();
     }
 
     /** Candidates that start after {@code now} and do not overlap any busy interval. */

@@ -21,9 +21,14 @@ public class TestData {
 
     /** A provider account and profile, in America/Sao_Paulo (UTC-3). Returns the provider (and user) id. */
     public UUID provider(String slug) {
+        return provider(slug, PROVIDER_TIME_ZONE);
+    }
+
+    /** A provider account and profile in the given IANA time zone, e.g. "America/New_York". */
+    public UUID provider(String slug, String timeZone) {
         UUID id = account(slug + "@example.com", "PROVIDER");
         jdbc.update("INSERT INTO provider (id, name, time_zone, slug) VALUES (?, ?, ?, ?)",
-                id, "Provider " + slug, PROVIDER_TIME_ZONE, slug);
+                id, "Provider " + slug, timeZone, slug);
         return id;
     }
 

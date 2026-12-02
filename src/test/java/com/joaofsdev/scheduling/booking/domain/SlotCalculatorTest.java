@@ -51,24 +51,65 @@ class SlotCalculatorTest {
     }
 
     /**
-     * 2030-03-10, New York: at 02:00 clocks jump to 03:00. Local 02:00 and 02:30 do not exist and
-     * must not be offered. The remaining starts are 30 minutes apart in real time, with no duplicates.
+     * 2026-03-08, New York: at 02:00 EST clocks jump to 03:00 EDT. The window 01:00-04:00 lasts only
+     * two real hours; local 02:xx does not exist and is never offered. Starts stay 15 real minutes apart.
      */
     @Test
     void shouldSkipLocalTimesThatDoNotExistWhenClocksSpringForward() {
-        LocalDate springForward = LocalDate.of(2030, 3, 10);
+        LocalDate springForward = LocalDate.of(2026, 3, 8);
 
         List<TimeSlot> slots = calculator.candidateSlots(springForward, NEW_YORK,
                 List.of(window(DayOfWeek.SUNDAY, "01:00", "04:00")), Duration.ofMinutes(30));
 
         assertThat(starts(slots)).doesNotHaveDuplicates().containsExactly(
-                Instant.parse("2030-03-10T06:00:00Z"), // 01:00 EST (UTC-5)
-                Instant.parse("2030-03-10T06:15:00Z"),
-                Instant.parse("2030-03-10T06:30:00Z"),
-                Instant.parse("2030-03-10T06:45:00Z"),
-                Instant.parse("2030-03-10T07:00:00Z"), // 03:00 EDT (UTC-4)
-                Instant.parse("2030-03-10T07:15:00Z"),
-                Instant.parse("2030-03-10T07:30:00Z"));
+                Instant.parse("2026-03-08T06:00:00Z"), // 01:00 EST (UTC-5)
+                Instant.parse("2026-03-08T06:15:00Z"),
+                Instant.parse("2026-03-08T06:30:00Z"),
+                Instant.parse("2026-03-08T06:45:00Z"),
+                Instant.parse("2026-03-08T07:00:00Z"), // 03:00 EDT (UTC-4)
+                Instant.parse("2026-03-08T07:15:00Z"),
+                Instant.parse("2026-03-08T07:30:00Z")); // ends 08:00Z = 04:00 EDT
+        assertThat(slots).allSatisfy(slot -> assertThat(slot.start().atZone(NEW_YORK).getHour()).isNotEqualTo(2));
+    }
+
+    /**
+     * 2026-11-01, New York: at 02:00 EDT clocks go back to 01:00 EST, so 01:00-01:59 happens twice.
+     * The window 01:00-02:00 therefore lasts two real hours, and both 01:xx hours are offered:
+     * the provider is really available during both.
+     */
+    @Test
+    void shouldOfferTheRepeatedHourTwiceWhenClocksFallBack() {
+        LocalDate fallBack = LocalDate.of(2026, 11, 1);
+
+        List<TimeSlot> slots = calculator.candidateSlots(fallBack, NEW_YORK,
+                List.of(window(DayOfWeek.SUNDAY, "01:00", "02:00")), Duration.ofMinutes(30));
+
+        assertThat(starts(slots)).doesNotHaveDuplicates().containsExactly(
+                Instant.parse("2026-11-01T05:00:00Z"), // 01:00 EDT (UTC-4), first time
+                Instant.parse("2026-11-01T05:15:00Z"),
+                Instant.parse("2026-11-01T05:30:00Z"),
+                Instant.parse("2026-11-01T05:45:00Z"),
+                Instant.parse("2026-11-01T06:00:00Z"), // 01:00 EST (UTC-5), second time
+                Instant.parse("2026-11-01T06:15:00Z"),
+                Instant.parse("2026-11-01T06:30:00Z")); // ends 07:00Z = 02:00 EST
+    }
+
+    /**
+     * Windows 00:00-01:30 and 01:30-03:00 touch at an ambiguous local time on 2026-11-01. The first
+     * ends at the last 01:30 (06:30Z) and the second starts at the first one (05:30Z), so their real
+     * intervals overlap: each start must still be listed once, in order.
+     */
+    @Test
+    void shouldListEachStartOnceWhenWindowsTouchAtARepeatedLocalTime() {
+        LocalDate fallBack = LocalDate.of(2026, 11, 1);
+
+        List<TimeSlot> slots = calculator.candidateSlots(fallBack, NEW_YORK, List.of(
+                window(DayOfWeek.SUNDAY, "00:00", "01:30"),
+                window(DayOfWeek.SUNDAY, "01:30", "03:00")), Duration.ofMinutes(60));
+
+        assertThat(starts(slots)).doesNotHaveDuplicates().isSorted();
+        assertThat(slots.getFirst().start()).isEqualTo(Instant.parse("2026-11-01T04:00:00Z")); // 00:00 EDT
+        assertThat(slots.getLast().start()).isEqualTo(Instant.parse("2026-11-01T07:00:00Z"));  // 02:00 EST
     }
 
     @Test

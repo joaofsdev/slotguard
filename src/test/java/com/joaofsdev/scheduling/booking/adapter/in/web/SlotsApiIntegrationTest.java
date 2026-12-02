@@ -96,6 +96,66 @@ class SlotsApiIntegrationTest extends IntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    /**
+     * New York, Sundays 00:00-04:00, 60-minute offering. 2026-03-08: 02:00 EST jumps to 03:00 EDT, so
+     * the window lasts 3 real hours and no slot starts at a local 02:xx.
+     */
+    @Test
+    void shouldListSlotsOnTheDayClocksSpringForward() throws Exception {
+        UUID nycOffering = newYorkProviderWorkingSundayNights();
+
+        slotsOn("nyc-coach", nycOffering, "2026-03-08")
+                .andExpect(status().isOk())
+                // 00:00 to 01:45 EST (8 starts) and 03:00 EDT, the last one that ends by 04:00 EDT.
+                .andExpect(jsonPath("$.slots.length()").value(9))
+                .andExpect(jsonPath("$.slots[7].localStart").value("01:45"))
+                .andExpect(jsonPath("$.slots[7].startAt").value("2026-03-08T06:45:00Z"))
+                .andExpect(jsonPath("$.slots[7].endAt").value("2026-03-08T07:45:00Z"))
+                .andExpect(jsonPath("$.slots[8].localStart").value("03:00"))
+                .andExpect(jsonPath("$.slots[8].startAt").value("2026-03-08T07:00:00Z"));
+    }
+
+    /**
+     * 2026-11-01: 02:00 EDT goes back to 01:00 EST, so the window lasts 5 real hours and 01:00 local is
+     * offered twice, at two different instants. startAt tells them apart, and both can be booked.
+     */
+    @Test
+    void shouldListAndBookTheRepeatedHourOnTheDayClocksFallBack() throws Exception {
+        UUID nycOffering = newYorkProviderWorkingSundayNights();
+
+        slotsOn("nyc-coach", nycOffering, "2026-11-01")
+                .andExpect(status().isOk())
+                // Every 15 real minutes from 04:00Z (00:00 EDT) to 08:00Z (03:00 EST): 17 starts.
+                .andExpect(jsonPath("$.slots.length()").value(17))
+                .andExpect(jsonPath("$.slots[4].localStart").value("01:00"))
+                .andExpect(jsonPath("$.slots[4].startAt").value("2026-11-01T05:00:00Z"))
+                .andExpect(jsonPath("$.slots[8].localStart").value("01:00"))
+                .andExpect(jsonPath("$.slots[8].startAt").value("2026-11-01T06:00:00Z"))
+                .andExpect(jsonPath("$.slots[16].startAt").value("2026-11-01T08:00:00Z"));
+
+        UUID customer = given.customer("bob@example.com");
+        mockMvc.perform(post("/api/v1/bookings").with(asCustomer(customer))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"offeringId": "%s", "startAt": "2026-11-01T01:00:00-05:00"}
+                                """.formatted(nycOffering)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.startAt").value("2026-11-01T06:00:00Z"));
+    }
+
+    private UUID newYorkProviderWorkingSundayNights() {
+        clock.setInstant(Instant.parse("2026-03-01T00:00:00Z")); // both DST changes are in the future
+        UUID nycProvider = given.provider("nyc-coach", "America/New_York");
+        given.availability(nycProvider, DayOfWeek.SUNDAY, "00:00", "04:00");
+        return given.offering(nycProvider, 60);
+    }
+
+    private ResultActions slotsOn(String slug, UUID offering, String date) throws Exception {
+        return mockMvc.perform(get("/api/v1/providers/{slug}/slots", slug)
+                .param("offeringId", offering.toString())
+                .param("date", date));
+    }
+
     private ResultActions slots(String slug, UUID offering) throws Exception {
         return mockMvc.perform(get("/api/v1/providers/{slug}/slots", slug)
                 .param("offeringId", offering.toString())
