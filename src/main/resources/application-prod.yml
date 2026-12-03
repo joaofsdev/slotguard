@@ -1,0 +1,13 @@
+# Production profile (SPRING_PROFILES_ACTIVE=prod). Every value that differs per environment, and every
+# secret, comes from environment variables listed in render.yaml; nothing secret is written here.
+server:
+  # Render terminates TLS and forwards plain HTTP with X-Forwarded-Proto/Host. Trusting those headers
+  # makes redirects and the Swagger UI's server URL use https and the public host name.
+  forward-headers-strategy: framework
+
+spring:
+  datasource:
+    hikari:
+      # Free-tier Postgres (Neon) allows few connections and the instance has 512 MB of RAM.
+      # 5 is enough for the HTTP threads, the outbox relay and the notification consumer at this load.
+      maximum-pool-size: 5

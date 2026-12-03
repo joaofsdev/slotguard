@@ -1,4 +1,8 @@
 management:
+  endpoints:
+    web:
+      exposure:
+        include: health, prometheus # as in the dev profile; MetricsIntegrationTest reads it
   prometheus:
     metrics:
       export:

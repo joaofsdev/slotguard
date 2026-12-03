@@ -42,8 +42,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html").permitAll()
-                        // Counters and timings only, no personal data. Whether to protect it in
-                        // production (separate port or credentials for the scraper) is decided in M6.
+                        // Counters and timings only, no personal data. Not exposed in production by
+                        // default (management.endpoints.web.exposure.include=health); ADR 0008 lists
+                        // how to expose it safely for a scraper (private port or credentials).
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers("/api/v1/providers/me/**").hasRole("PROVIDER")

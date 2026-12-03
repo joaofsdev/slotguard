@@ -1,3 +1,6 @@
+server:
+  port: ${PORT:8080} # Render (and most PaaS) tell the app which port to listen on through PORT
+
 spring:
   application:
     name: slotguard
@@ -66,7 +69,24 @@ management:
   endpoints:
     web:
       exposure:
-        include: health, prometheus
+        # Production default: health only. /actuator/prometheus is exposed by the dev profile and the
+        # tests; in production only together with a way to protect it (ADR 0008), e.g.
+        # MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,prometheus plus a private management port.
+        include: health
+  endpoint:
+    health:
+      # Show each component's status (db, rabbit, diskSpace...), never details such as hosts.
+      show-components: always
+      probes:
+        enabled: true # /actuator/health/liveness and /actuator/health/readiness, also outside Kubernetes
+      group:
+        # RabbitMQ is in neither group: bookings keep working while the broker is down (the outbox
+        # holds the events), so a broker outage must not restart the app or take it out of traffic.
+        # It still shows in /actuator/health, whose overall status goes DOWN with it.
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState, db # no database, no bookings: not ready
 
 logging:
   structured:
