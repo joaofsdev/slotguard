@@ -2,11 +2,155 @@
 
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
-A scheduling API for independent professionals where two customers can never book the same slot,
-booking confirmations are delivered reliably through a transactional outbox, and every request
-can be traced end to end across the message queue.
+**A scheduling API for independent professionals where two customers can never book the same slot,
+even under concurrent requests, and no booking notification is lost, even when the message broker
+is down.**
 
-> Work in progress. The full README (architecture, decisions, measured numbers) arrives with the final milestone.
+- **Production:** `https://<render-service>.onrender.com` *(placeholder until the first deploy)*
+- **Swagger UI:** `https://<render-service>.onrender.com/swagger-ui.html` *(placeholder)*
+- **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
+
+Java 21 · Spring Boot 3.5 · PostgreSQL 16 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
+
+What it demonstrates, with tests that prove each point:
+- **Concurrency:** 50 simultaneous requests for one slot → exactly one `201`, 49 `409`. The database
+  decides (exclusion constraint), and an advisory lock keeps losers fast instead of deadlocked.
+- **Reliable messaging:** transactional outbox, relay with `FOR UPDATE SKIP LOCKED`, idempotent
+  consumer, retries and a dead letter queue, out-of-order events handled.
+- **Observability:** one trace from `POST /bookings` through the outbox and RabbitMQ to the
+  notification, JSON logs carrying the trace id, Prometheus metrics.
+- **Operations:** a 512 MB Docker image sized by measurement, health groups that survive a broker
+  outage, deploy only after a green build.
+
+## Architecture
+
+A modular monolith ([ADR 0007](docs/adr/0007-modular-monolith.md)): five business modules, each
+hexagonal (domain → application ports → adapters), with boundaries enforced by ArchUnit. Bookings and
+their events commit in one transaction; notifications are reached only through RabbitMQ.
+
+```mermaid
+flowchart TB
+    client(["Client"]) -- "HTTPS + JWT" --> web["Web adapters<br/>controllers, ProblemDetail"]
+
+    subgraph booking["booking module (hexagonal)"]
+        direction LR
+        bport["port.in<br/>BookingUseCase"] --> bsvc["BookingService<br/>domain rules"] --> bout["port.out<br/>repository, event publisher"]
+    end
+    others["auth · provider · customer<br/>same shape"]
+    web --> bport
+    web --> others
+    bsvc -. "port.in only" .-> others
+
+    bout -- "one transaction:<br/>advisory lock → INSERT booking → INSERT outbox_event" --> db[("PostgreSQL<br/>booking: EXCLUDE booking_no_overlap<br/>outbox_event")]
+    db --> relay["Outbox relay<br/>every 1 s, FOR UPDATE SKIP LOCKED"]
+    relay -- "publish, wait for confirm" --> mq{{"RabbitMQ<br/>slotguard.events"}}
+
+    subgraph notification["notification module (hexagonal)"]
+        direction LR
+        listener["listener"] --> nsvc["BookingNotificationService<br/>idempotent, per-booking lock"] --> sender["NotificationSender<br/>log or Resend"]
+    end
+    mq -- "booking.*" --> listener
+    mq -. "failed 4×" .-> dlq[["dead letter queue"]]
+    nsvc --> ndb[("PostgreSQL<br/>processed_message, notification_log")]
+```
+
+How a concurrent booking is decided is in the sequence diagram under
+[Concurrency](#concurrency-why-the-database-decides-who-gets-the-slot); the outbox flow in detail is
+under [Reliable messaging](#reliable-messaging-outbox-relay-and-an-idempotent-consumer).
+
+## Architecture decisions & trade-offs
+
+Each decision has an ADR (context, decision, consequences, alternatives) in [docs/adr](docs/adr).
+
+| Decision | Chosen | Instead of | Why, in one line |
+|---|---|---|---|
+| Prevent double booking | PostgreSQL exclusion constraint ([0005](docs/adr/0005-exclusion-constraint-for-double-booking.md)) | Pessimistic lock + check in Java; optimistic locking | Holds for every writer and instance; optimistic locking cannot see a *new* conflicting row |
+| Make losers fail fast | Per-provider advisory lock before the insert ([0001](docs/adr/0001-serialize-booking-inserts-per-provider.md)) | Constraint alone; retry on deadlock | Simultaneous overlapping inserts deadlocked (49 × `500` after ~39 s in 7 of 20 runs) |
+| Publish events | Transactional outbox + relay ([0002](docs/adr/0002-transactional-outbox.md)) | Publish in/after the transaction; CDC (Debezium) | No lost or phantom events, bookings work with the broker down; CDC needs Kafka Connect to run |
+| Handle redeliveries | Idempotent consumer, retry 4×, DLQ ([0003](docs/adr/0003-idempotent-consumer-retry-and-dlq.md)) | Exactly-once delivery | At-least-once is what brokers give; dedup by message id in the same transaction as the work |
+| Follow a request across the queue | `traceparent` saved in the outbox ([0004](docs/adr/0004-trace-context-through-the-outbox.md)) | A new trace per relay run | One booking = one trace, from HTTP to the notification |
+| Authentication | 15-min JWT + rotating opaque refresh token with reuse detection ([0006](docs/adr/0006-stateless-jwt-with-refresh-token-rotation.md)) | Server sessions; long-lived JWT | No lookup per request, revocation where it matters |
+| Shape of the system | Modular monolith, hexagonal modules ([0007](docs/adr/0007-modular-monolith.md)) | Microservices | One transaction where consistency matters; boundaries enforced by tests, not network hops |
+| Deploy and operate | Render free tier + Neon + CloudAMQP + Grafana Cloud, deploy from CI ([0008](docs/adr/0008-deployment-and-operations.md)) | Auto-deploy; a VM | Only tested commits go live; no server to administer; no secret in the repository |
+
+What was consciously **not** done: no Kafka, Redis or microservices (not needed at this scale), no
+cleanup job for published outbox rows yet ([Known limitations](#known-limitations)), real e-mail
+sending not validated end to end, Prometheus endpoint not public in production.
+
+## Numbers
+
+Every number below was measured, with its date, environment and the command that reproduces it.
+
+### Latency under load (k6)
+
+| Environment | Date | `POST /bookings` p95 | `GET /slots` p95 | Requests | Errors |
+|---|---|---|---|---|---|
+| Local Docker, 512 MB / 1 CPU | 2026-12-02 | **111 ms** | **80 ms** | 25,784 (203/s) | 0 |
+| Production (Render free + Neon + CloudAMQP) | *not measured yet* | *TBD* | *TBD* | *TBD* | *TBD* |
+
+- **Local:** the production image (`SPRING_PROFILES_ACTIVE=prod`, OpenTelemetry agent on, Hikari pool
+  of 5) in `docker run --memory=512m --cpus=1`, PostgreSQL 16 and RabbitMQ from `compose.yaml`, on a
+  Windows 11 laptop with Docker Desktop. k6 2.4.0 in a container on the same Docker network, 10
+  virtual users, 60 s per scenario, after a discarded 30 s warm-up run. Every booking is a different
+  slot (no conflicts); slots are queried for a random provider and day.
+- **Memory** of that container under the load: peak 447 MiB of 512, no restart. With the first plan's
+  `-XX:MaxRAMPercentage=75` it peaked at ~498 MiB, too close to the limit; the reasons and the chosen
+  flags are in [ADR 0008](docs/adr/0008-deployment-and-operations.md).
+- **No event lost under load:** after the run, 48,526 outbox events = 48,526 processed messages =
+  48,526 notifications, nothing in the dead letter queue. The relay kept up (0 pending); the single
+  notification consumer fell behind during the run and caught up about two minutes after it.
+- **Production** numbers will be different: shared CPU, database and broker in other data centres,
+  TLS. Run the same script against the production URL and fill in the row (see below).
+
+```bash
+# Local: start the image (see "Run with Docker"), then
+docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 -e DURATION=60s grafana/k6 run - < load-test/booking.js
+# Production (creates throwaway accounts and bookings there):
+docker run --rm -i -e BASE_URL=https://<render-service>.onrender.com -e DURATION=60s grafana/k6 run - < load-test/booking.js
+```
+
+Wake the service first (one request to `/actuator/health`), or the cold start lands in the first
+scenario. `VUS` (default 10) and `DURATION` (default 30s per scenario) are environment variables.
+
+### Double booking: 50 simultaneous requests for one slot
+
+Measured on the development machine (Windows 11, Docker Desktop, PostgreSQL 16 in Testcontainers,
+HikariCP pool of 10 connections) on 2026-12-02.
+
+| Code | `booking_no_overlap` | Confirmed bookings for the slot | Responses |
+|---|---|---|---|
+| `if (free) insert` | dropped | **2, 7, 8** (3 runs) | one `201` per confirmed booking, `409` for the rest |
+| `if (free) insert` | present | **1** (3 runs) | 1 × `201`, 49 × `409` |
+| SlotGuard (no `if`) | present | **1** (every run) | 1 × `201`, 49 × `409` |
+
+Without the constraint the count changes from run to run (earlier runs during development gave 5,
+6, 7 and 10), because it depends on how many checks run before the first commit. It can never go
+above the pool size: a new transaction only gets a connection after another one has finished, and
+in this experiment that means a booking is already committed and visible to its check.
+
+Reproduce (prints lines starting with `[experiment]`):
+
+```bash
+./mvnw test -Dtest=DoubleBookingExperimentTest -Dslotguard.experiments=true
+```
+
+`DoubleBookingExperimentTest` swaps the booking repository for one that checks before inserting
+(a test bean; the HTTP, service and transaction path is the production one) and drops the
+constraint for the first scenario. It runs in its own Spring context and PostgreSQL container and is
+skipped by `./mvnw verify`, because it asserts that a race happens.
+
+### Deadlocks: constraint alone vs. constraint + advisory lock
+
+The official 50-request test, repeated 20 times in one JVM:
+
+| Version | Outcome of the 20 repetitions | Time for the 50 requests |
+|---|---|---|
+| Constraint only | 13 × (1 `201`, 49 `409`); **7 × (1 `201`, 49 `500`)** | 65–93 ms; the failures ~39 s |
+| Constraint + per-provider advisory lock | 20 × (1 `201`, 49 `409`) | 93–172 ms |
+
+Reproduce the first row by removing the `lockBookingsOfProvider` call in
+`BookingPersistenceAdapter.insert` and raising `@RepeatedTest(5)` to 20 in
+`BookingConcurrencyIntegrationTest`.
 
 ## Run locally
 
@@ -22,6 +166,66 @@ cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32
 - RabbitMQ management (queues, dead letter queue): http://localhost:15672 (guest/guest)
 - Grafana (traces in Tempo): http://localhost:3000
 - Metrics: http://localhost:8080/actuator/prometheus
+
+### Run with Docker (the production image)
+
+```bash
+docker compose up -d                      # Postgres, RabbitMQ, Grafana
+docker build -t slotguard .
+docker run --rm -p 8080:8080 --memory=512m --env-file .env \
+  -e SPRING_DATASOURCE_URL=jdbc:postgresql://host.docker.internal:5432/slotguard \
+  -e SPRING_DATASOURCE_USERNAME=slotguard -e SPRING_DATASOURCE_PASSWORD=slotguard \
+  -e SPRING_RABBITMQ_ADDRESSES=amqp://guest:guest@host.docker.internal:5672 \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318 \
+  slotguard
+```
+
+The image runs the `prod` profile: only `/actuator/health` is exposed, so use the dev setup above for
+metrics.
+
+## Tests
+
+```bash
+./mvnw verify                     # unit, architecture (ArchUnit) and integration tests (Testcontainers) + JaCoCo
+```
+
+226 tests on 2026-12-02 (2 of them skipped: the opt-in experiment described in [Numbers](#numbers)),
+about 1.5 minutes on the development machine. JaCoCo line coverage 95%, branch coverage 77%
+(report in `target/site/jacoco/index.html`). Docker must be running.
+
+- Integration tests use real PostgreSQL and RabbitMQ (Testcontainers), real HTTP on a random port, and
+  a controllable clock. RabbitMQ sits behind Toxiproxy so tests can cut the broker.
+- Concurrency rules are tested with threads released together by a `CountDownLatch`, repeated because
+  races do not fail every time.
+- The JVM runs in `Asia/Kolkata` (UTC+5:30) on purpose, so code that depends on the server's time zone
+  fails everywhere, including CI.
+
+## Deploy
+
+Production runs the same Docker image on Render's free tier
+([ADR 0008](docs/adr/0008-deployment-and-operations.md)):
+
+| Piece | Service | Configured by |
+|---|---|---|
+| API (Docker, 512 MB) | Render web service, `render.yaml` Blueprint, `autoDeploy: false` | `render.yaml` |
+| PostgreSQL | Neon, direct endpoint, `sslmode=require` | `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` |
+| RabbitMQ | CloudAMQP, `amqps://` | `SPRING_RABBITMQ_ADDRESSES` |
+| Traces | Grafana Cloud (OTLP) | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` |
+| Access-token key | — | `JWT_SECRET` |
+
+- **Secrets** live only in Render's dashboard (`sync: false` in `render.yaml`) and in GitHub
+  secrets. Nothing secret is in the repository or the image.
+- **Deploys happen only after a green build.** `.github/workflows/ci.yml` runs `./mvnw verify`,
+  builds the image, then calls Render's deploy hook (`RENDER_DEPLOY_HOOK_URL` secret). The deploy job
+  is off until the repository variable `RENDER_DEPLOY_ENABLED` is `true`.
+- **Health:** Render checks `/actuator/health/readiness` (app + database). RabbitMQ is visible in
+  `/actuator/health` but not part of readiness or liveness: with the broker down, bookings keep working
+  and their events wait in the outbox.
+- **`/actuator/prometheus` is not exposed in production.** ADR 0008 lists the ways to collect the
+  metrics (private port, credentials, or OTLP push).
+- **The free instance sleeps after 15 minutes without traffic**, and the outbox relay and the
+  notification consumer sleep with it: events wait in the outbox until a request wakes the instance
+  (cold start of roughly 30 s or more). Nothing is lost; notifications are delayed.
 
 ## Bookings
 
@@ -271,7 +475,7 @@ Without the lock, that test gets `SENT`.
 ### Known limitations
 
 - **Tables grow without bound.** Published `outbox_event` rows and `processed_message` rows are
-  never deleted. A scheduled cleanup comes in a later milestone:
+  never deleted. A scheduled cleanup is not implemented yet; it would delete:
   - published outbox rows older than a few days;
   - `processed_message` rows older than the longest time a message can still be redelivered.
 
@@ -300,7 +504,12 @@ POST /api/v1/bookings                                  SERVER    (agent)
 └─ Transaction.commit
 ```
 
-<!-- Screenshot of this trace in Grafana: docs/images/trace.png (added with the final README). -->
+<!-- Screenshot placeholder: docs/images/trace.png. To make it: run locally, create a booking,
+open Grafana (http://localhost:3000) → Explore → Tempo → TraceQL { name = "booking.create" },
+open the trace, expand the span tree, capture the window, save it as docs/images/trace.png and
+replace this comment with ![One booking, one trace](docs/images/trace.png). -->
+
+*Screenshot: to be added (`docs/images/trace.png`); the comment above in this file says how to make it.*
 
 - **Manual spans only where the agent cannot know:** `booking.create` and `outbox.relay`. Attributes
   are ids only, never an e-mail or a name. A refused booking (409, 422) is not an error of the system:
@@ -311,7 +520,8 @@ POST /api/v1/bookings                                  SERVER    (agent)
   it; each event's `outbox.relay` span is still recorded, because its parent is the event's trace.
 - **Logs are JSON** (Logstash field names), one object per line. With the agent attached, every line
   written inside a trace carries `trace_id` and `span_id`, so a log line leads to its trace and back.
-- **Metrics** at `/actuator/prometheus`, next to the standard JVM, HTTP and pool metrics:
+- **Metrics** at `/actuator/prometheus` (local and test profiles only; not exposed in production, see
+  [Deploy](#deploy)), next to the standard JVM, HTTP and pool metrics:
 
   | Metric | Meaning |
   |---|---|
@@ -412,53 +622,3 @@ migration, map it with `@Version` on the JPA entity, return it to clients (as an
 and require it on `PUT`. A stale version then raises `OptimisticLockingFailureException`, which
 the persistence adapter translates into a `ConflictException`: HTTP 409 with a ProblemDetail, so
 the client can reload and retry.
-
-## Numbers
-
-Measured on the development machine (Windows 11, Docker Desktop, PostgreSQL 16 in Testcontainers,
-HikariCP pool of 10 connections) on 2026-12-02. Load numbers (k6) come with the deploy milestone.
-
-### Double booking: 50 simultaneous requests for one slot
-
-| Code | `booking_no_overlap` | Confirmed bookings for the slot | Responses |
-|---|---|---|---|
-| `if (free) insert` | dropped | **2, 7, 8** (3 runs) | one `201` per confirmed booking, `409` for the rest |
-| `if (free) insert` | present | **1** (3 runs) | 1 × `201`, 49 × `409` |
-| SlotGuard (no `if`) | present | **1** (every run) | 1 × `201`, 49 × `409` |
-
-Without the constraint the count changes from run to run (earlier runs during development gave 5,
-6, 7 and 10), because it depends on how many checks run before the first commit. It can never go
-above the pool size: a new transaction only gets a connection after another one has finished, and
-in this experiment that means a booking is already committed and visible to its check.
-
-Reproduce (prints lines starting with `[experiment]`):
-
-```bash
-./mvnw test -Dtest=DoubleBookingExperimentTest -Dslotguard.experiments=true
-```
-
-`DoubleBookingExperimentTest` swaps the booking repository for one that checks before inserting
-(a test bean; the HTTP, service and transaction path is the production one) and drops the
-constraint for the first scenario. It runs in its own Spring context and PostgreSQL container and is
-skipped by `./mvnw verify`, because it asserts that a race happens.
-
-### Deadlocks: constraint alone vs. constraint + advisory lock
-
-The official 50-request test, repeated 20 times in one JVM:
-
-| Version | Outcome of the 20 repetitions | Time for the 50 requests |
-|---|---|---|
-| Constraint only | 13 × (1 `201`, 49 `409`); **7 × (1 `201`, 49 `500`)** | 65–93 ms; the failures ~39 s |
-| Constraint + per-provider advisory lock | 20 × (1 `201`, 49 `409`) | 93–172 ms |
-
-Reproduce the first row by removing the `lockBookingsOfProvider` call in
-`BookingPersistenceAdapter.insert` and raising `@RepeatedTest(5)` to 20 in
-`BookingConcurrencyIntegrationTest`.
-
-## Tests
-
-```bash
-./mvnw verify                     # unit, architecture (ArchUnit) and integration tests (Testcontainers)
-```
-
-The 2 skipped tests are the opt-in experiment described in [Numbers](#numbers).

@@ -11,12 +11,20 @@ It is a portfolio project: the owner must be able to explain every line in an in
 ./mvnw test -Dtest=ArchitectureTest
 ./mvnw spring-boot:run            # dev profile: starts compose.yaml (Postgres, RabbitMQ, Grafana LGTM)
 docker compose up -d              # infrastructure only
+docker build -t slotguard .       # production image (prod profile, OTel agent, 512 MB JVM flags)
+docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 grafana/k6 run - < load-test/booking.js
 ```
 
 - Docker must be running for integration tests and for `spring-boot:run`.
 - Local secrets go in `.env` (git-ignored; template in `.env.example`). `JWT_SECRET` is required.
 - Port 8080 is taken on the owner's machine: use `-Dspring-boot.run.arguments=--server.port=8081`.
-- CI: `.github/workflows/ci.yml` runs `./mvnw -B verify`. Watch with `gh run watch`.
+- CI: `.github/workflows/ci.yml` runs `./mvnw -B verify`, then builds the Docker image, then (only on
+  `main`, only if the repo variable `RENDER_DEPLOY_ENABLED` is `true`) calls the Render deploy hook from
+  the secret `RENDER_DEPLOY_HOOK_URL`. Watch with `gh run watch`.
+- Git Bash on Windows rewrites `/app/...` arguments of `docker run` into Windows paths: prefix the
+  command with `MSYS_NO_PATHCONV=1`.
+- Never deploy, change production settings (Render, Neon, CloudAMQP, Grafana Cloud, GitHub secrets or
+  variables) or create credentials: describe the step and let the owner do it.
 
 ## Structure (hexagonal, one package per business module)
 
@@ -88,9 +96,18 @@ Rules enforced by `ArchitectureTest`:
   never e-mail or names. A `DomainException` (409/422) is an attribute (`slotguard.problem`), not an
   error status (`Spans.recordFailure`). The outbox stores the W3C `traceparent` and the relay restores
   it as parent (ADR 0004). Relay polls run unsampled; `OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED=false`
-  must be set wherever the agent runs (pom for `spring-boot:run`, Dockerfile/render.yaml in M6).
+  must be set wherever the agent runs (pom for `spring-boot:run`, Dockerfile, render.yaml).
 - Metrics: Micrometer, names `slotguard.<area>.<what>`, no high-cardinality tags (no ids). Never end a
   counter name with `.created` (Prometheus drops the `_created` suffix). Logs are JSON (Logstash format).
+- Actuator: only `health` is exposed by default (`application.yml`); `dev` and `test` add `prometheus`.
+  Never expose more in `prod` without a decision (ADR 0008 lists the options). Health groups:
+  liveness = `livenessState`, readiness = `readinessState, db`. RabbitMQ stays out of both (bookings
+  work without it) but visible in `/actuator/health`. `HealthIntegrationTest` and
+  `ProductionDefaultsTest` guard this.
+- Profiles: `dev` (compose), `test`, `prod` (`application-prod.yml`: forwarded headers, Hikari pool 5).
+  Every production value and secret is an env var listed in `render.yaml` (`sync: false` for secrets).
+- Memory: the image targets 512 MB. JVM flags in the `Dockerfile` (`MaxRAMPercentage=40`, code cache
+  64m, SerialGC) come from measurements (ADR 0008); re-measure under k6 before changing them.
 - Secrets: only from env vars (`JWT_SECRET`). Tests use the fixed test key in `application-test.yml`
   and `AuthApi.PASSWORD`. Never log passwords, tokens or token hashes.
 - Aggregates reference each other by id (no `@ManyToOne`). IDs are UUIDs generated in the domain.
@@ -146,5 +163,6 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 
 ## Milestones
 
-M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers.
+M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers: code, config and local numbers ✅; first production deploy
+and production k6 numbers pending (owner's steps).
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
