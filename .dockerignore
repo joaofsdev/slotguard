@@ -1,0 +1,21 @@
+# Only what the build needs goes into the Docker build context.
+# Secrets: the local .env must never end up in an image layer.
+.env
+.env.*
+
+# Build output and tooling (the image builds from source)
+target/
+.git/
+.github/
+.idea/
+.vscode/
+*.iml
+*.log
+
+# Not needed to build the jar
+docs/
+load-test/
+README.md
+CLAUDE.md
+compose.yaml
+render.yaml
