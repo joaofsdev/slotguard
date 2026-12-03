@@ -1,0 +1,69 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# One web service built from the Dockerfile, on the free plan. The database (Neon), the broker
+# (CloudAMQP) and tracing (Grafana Cloud) are external services, configured below by environment
+# variables. No secret value is written in this file: every "sync: false" variable is asked for in
+# the Render dashboard when the Blueprint is created, and stays there.
+services:
+  - type: web
+    name: slotguard
+    runtime: docker
+    plan: free
+    # Keep the database and the broker in the same region (Neon and CloudAMQP both offer us-east).
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Deploys happen only from CI, after the build and all tests pass (deploy hook, see
+    # .github/workflows/ci.yml), never on a plain push.
+    autoDeploy: false
+    # Readiness = the app is started and its database answers. RabbitMQ is deliberately not part of it:
+    # bookings keep working while the broker is down (ADR 0008).
+    healthCheckPath: /actuator/health/readiness
+    envVars:
+      # --- Application -------------------------------------------------------------------------
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      # Base64 HMAC key for access tokens, at least 32 bytes (openssl rand -base64 32). Secret.
+      - key: JWT_SECRET
+        sync: false
+
+      # --- PostgreSQL (Neon) -----------------------------------------------------------------------
+      # Direct endpoint (not the "-pooler" one) with TLS, e.g.
+      # jdbc:postgresql://ep-xxx.us-east-1.aws.neon.tech/neondb?sslmode=require
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+
+      # --- RabbitMQ (CloudAMQP) --------------------------------------------------------------------
+      # The AMQPS URL CloudAMQP shows: amqps://user:password@host/vhost (TLS, credentials inside). Secret.
+      - key: SPRING_RABBITMQ_ADDRESSES
+        sync: false
+
+      # --- Tracing (OpenTelemetry agent -> Grafana Cloud) -----------------------------------------
+      # From Grafana Cloud's "OpenTelemetry" connection page: the OTLP endpoint, and the
+      # "Authorization=Basic ..." header (secret).
+      - key: OTEL_EXPORTER_OTLP_ENDPOINT
+        sync: false
+      - key: OTEL_EXPORTER_OTLP_HEADERS
+        sync: false
+      # The image already sets these; repeated here so the whole runtime configuration is in one place.
+      - key: OTEL_SERVICE_NAME
+        value: slotguard
+      - key: OTEL_TRACES_SAMPLER
+        value: parentbased_always_on
+      - key: OTEL_METRICS_EXPORTER
+        value: none
+      - key: OTEL_LOGS_EXPORTER
+        value: none
+      # Keeps the outbox relay's polling out of the traces (ADR 0004).
+      - key: OTEL_INSTRUMENTATION_SPRING_SCHEDULING_ENABLED
+        value: "false"
+
+      # --- Notifications -------------------------------------------------------------------------
+      # "log" writes a log line per notification. "resend" sends real e-mail and needs RESEND_API_KEY.
+      - key: SLOTGUARD_NOTIFICATION_SENDER
+        value: log
+      - key: RESEND_API_KEY
+        sync: false

@@ -46,3 +46,40 @@ jobs:
         with:
           name: surefire-reports
           path: target/surefire-reports/
+
+  image:
+    name: Build the Docker image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # Not pushed anywhere: proves the Dockerfile still builds before anything is deployed.
+      # Render builds its own image from the same Dockerfile.
+      - name: Build the image
+        run: docker build --tag slotguard:${{ github.sha }} .
+
+  deploy:
+    name: Deploy to Render
+    needs: [build, image]
+    # Opt-in, and only for main after every test passed. Two settings, both made by the owner in the
+    # repository settings, turn it on:
+    #   - variable RENDER_DEPLOY_ENABLED = true
+    #   - secret   RENDER_DEPLOY_HOOK_URL = the service's deploy hook (Render > Settings > Deploy Hook)
+    # Without the variable, this job is skipped and the workflow stays green.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.RENDER_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger the Render deploy hook
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        # The hook URL contains a key: never echo it. --fail turns an HTTP error into a failed job.
+        run: |
+          if [ -z "$DEPLOY_HOOK_URL" ]; then
+            echo "::error::RENDER_DEPLOY_ENABLED is true but the RENDER_DEPLOY_HOOK_URL secret is not set"
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 30 --request POST "$DEPLOY_HOOK_URL" > /dev/null
+          echo "Deploy requested; follow it in the Render dashboard."
