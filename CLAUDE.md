@@ -108,6 +108,8 @@ Rules enforced by `ArchitectureTest`:
   Every production value and secret is an env var listed in `render.yaml` (`sync: false` for secrets).
 - Memory: the image targets 512 MB. JVM flags in the `Dockerfile` (`MaxRAMPercentage=40`, code cache
   64m, SerialGC) come from measurements (ADR 0008); re-measure under k6 before changing them.
+  `render.yaml` adds `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` (C1 only) because the free plan has
+  0.1 CPU: test start-up with `--cpus=0.1`, not with the whole machine.
 - Secrets: only from env vars (`JWT_SECRET`). Tests use the fixed test key in `application-test.yml`
   and `AuthApi.PASSWORD`. Never log passwords, tokens or token hashes.
 - Aggregates reference each other by id (no `@ManyToOne`). IDs are UUIDs generated in the domain.

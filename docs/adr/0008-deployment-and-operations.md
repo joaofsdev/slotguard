@@ -44,8 +44,20 @@ variable `RENDER_DEPLOY_ENABLED` is `true`, so it stays off until the owner sets
 - Chosen: `-XX:MaxRAMPercentage=40` (205 MB heap), `-XX:ReservedCodeCacheSize=64m`,
   `-XX:+UseSerialGC`, `-XX:+ExitOnOutOfMemoryError`. Peak under the same load: ~447 MiB, with the
   same latency and no errors.
+- These were measured with 1 CPU, to size the memory. Render's free plan has 0.1 CPU (next item).
 - Multi-stage build (JDK to build, JRE alpine to run), Spring Boot layers, non-root user, no `.env`
   in the build context (`.dockerignore`).
+
+**Start-up on 0.1 CPU: C1 compiler only.** `render.yaml` sets
+`JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1`. The image does not define that variable, and the JVM adds
+it to the `ENTRYPOINT` flags, so the memory flags and the OpenTelemetry agent stay in effect (checked
+with `jcmd VM.flags` on the running process).
+- Measured locally with `--cpus=0.1 --memory=512m` on 2026-12-04: **153 s** from process start to ready,
+  instead of 291 s with the full JIT.
+- Trade-off: without C2 the code is less optimized, so long sustained load would be slower than with
+  the full JIT. In a 60 s test at 0.1 CPU it was not: p95 of `POST /bookings` 3.7 s against 4.8 s,
+  probably because the C2 compiler was still competing for the CPU. Long load was not measured.
+- It is set for Render only, not in the image: on a bigger instance, remove the variable.
 
 **Health.**
 - `/actuator/health` is public and lists each component's status (`show-components: always`), without
@@ -80,8 +92,7 @@ No option is configured and no credential is created: that choice is the owner's
 - No credentials in the repository, the image or the logs; rotating one is a change in Render's
   dashboard and a redeploy.
 - **The instance sleeps** after 15 minutes without HTTP traffic. The first request after that waits
-  for a cold start. At 0.1 CPU that took 306 s in a local test with the same limit (27 s at 1 CPU);
-  README "Deploy" compares ways to shorten it, none of them applied yet. While it sleeps,
+  for a cold start: about 2.5 minutes at 0.1 CPU in a local test. While it sleeps,
   **the outbox relay and the notification consumer sleep too**: events written just before stay in
   the outbox and messages stay in the queue until the next request wakes the instance. Nothing is
   lost (outbox and durable queue), only delayed.
@@ -92,6 +103,10 @@ No option is configured and no credential is created: that choice is the owner's
 
 ## Alternatives considered
 
+- **A paid plan with 0.5 CPU.** Starts in about a minute (56 s locally, full JIT) and does not sleep,
+  but costs money every month; a portfolio project can wait.
+- **Turning the OpenTelemetry agent off.** Starts faster (91 s with C1), but loses the traces the
+  project wants to show.
 - **Fly.io, Railway, Koyeb.** Similar; Render has a declarative Blueprint and a free web tier with a
   Docker runtime, which keeps the whole setup in the repository.
 - **A VM (Oracle Cloud free tier, EC2) with Docker Compose.** Everything in one place, but the owner

@@ -101,8 +101,9 @@ Every number below was measured, with its date, environment and the command that
   last run no event was waiting in the outbox, but about 12,600 messages were still queued for the
   single notification consumer, which then worked through all of them.
 - **Render's free plan has 0.1 CPU, a tenth of the CPU used above**, so production will be much slower.
-  The same image limited to `--cpus=0.1` locally (2026-12-04, 10 virtual users, no warm-up): p95 4.8 s
-  for `POST /bookings` and 3.2 s for `GET /slots`, 0 errors. Start-up times are under [Deploy](#deploy).
+  The same image limited to `--cpus=0.1` locally, with the production JIT setting (2026-12-04, 10
+  virtual users, 60 s per scenario, no warm-up): p95 3.7 s for `POST /bookings` and 1.2 s for
+  `GET /slots`, 0 errors. With the full JIT: 4.8 s and 3.2 s. Start-up times are under [Deploy](#deploy).
 
 ```bash
 # Local: start the image (see "Run with Docker") with --cpus=1 added, run this once to warm up, then
@@ -229,15 +230,19 @@ Production runs the same Docker image on Render's free tier
 - **The free instance sleeps after 15 minutes without traffic**, and the outbox relay and the
   notification consumer sleep with it: events wait in the outbox until a request wakes the instance.
   Nothing is lost; notifications are delayed.
-- **Waking up is slow on 0.1 CPU.** Process start to ready, same image, measured locally on 2026-12-04:
+- **Waking up is slow on 0.1 CPU, so production uses only the JVM's fast JIT compiler (C1):**
+  `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` in `render.yaml`. Start-up drops from 291 s to **153 s**.
+  The trade-off: code is less optimized, so under long sustained load the API would be slower than
+  with the full compiler. Process start to ready, production image, `--memory=512m`, existing database
+  schema, measured locally on 2026-12-04:
 
   | CPU | Configuration | Start-up |
   |---|---|---|
-  | 0.1 | as shipped | **306 s** |
-  | 0.1 | `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` | 158 s |
-  | 0.1 | `OTEL_JAVAAGENT_ENABLED=false` (no traces) | 191 s |
-  | 0.1 | both | 91 s |
-  | 0.5 | as shipped | 56 s |
+  | 0.1 | **C1 only (production)** | **153 s** (158 s on an empty database) |
+  | 0.1 | full JIT (the image's default) | 291 s |
+  | 0.1 | full JIT, `OTEL_JAVAAGENT_ENABLED=false` (no traces) | 191 s |
+  | 0.1 | C1 only, no agent | 91 s |
+  | 0.5 | full JIT | 56 s |
 
 ## Bookings
 

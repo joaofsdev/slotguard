@@ -22,6 +22,11 @@ services:
       # --- Application -------------------------------------------------------------------------
       - key: SPRING_PROFILES_ACTIVE
         value: prod
+      # Compile with the fast JIT compiler only (C1): about half the start-up time on the free plan's
+      # 0.1 CPU, at the cost of less optimized code under long load (ADR 0008). The JVM adds this to the
+      # flags in the Dockerfile's ENTRYPOINT (memory, code cache, OpenTelemetry agent); it replaces none.
+      - key: JAVA_TOOL_OPTIONS
+        value: -XX:TieredStopAtLevel=1
       # Base64 HMAC key for access tokens, at least 32 bytes (openssl rand -base64 32). Secret.
       - key: JWT_SECRET
         sync: false
