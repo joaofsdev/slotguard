@@ -90,20 +90,23 @@ Every number below was measured, with its date, environment and the command that
 
 - **Local:** the production image (`SPRING_PROFILES_ACTIVE=prod`, OpenTelemetry agent on, Hikari pool
   of 5) in `docker run --memory=512m --cpus=1`, PostgreSQL 16 and RabbitMQ from `compose.yaml`, on a
-  Windows 11 laptop with Docker Desktop. k6 2.4.0 in a container on the same Docker network, 10
+  Windows 11 machine with Docker Desktop. k6 2.4.0 in a container on the same Docker network, 10
   virtual users, 60 s per scenario, after a discarded 30 s warm-up run. Every booking is a different
   slot (no conflicts); slots are queried for a random provider and day.
 - **Memory** of that container under the load: peak 447 MiB of 512, no restart. With the first plan's
-  `-XX:MaxRAMPercentage=75` it peaked at ~498 MiB, too close to the limit; the reasons and the chosen
+  `-XX:MaxRAMPercentage=75` it peaked at ~494 MiB, too close to the limit; the reasons and the chosen
   flags are in [ADR 0008](docs/adr/0008-deployment-and-operations.md).
-- **No event lost under load:** after the run, 48,526 outbox events = 48,526 processed messages =
-  48,526 notifications, nothing in the dead letter queue. The relay kept up (0 pending); the single
-  notification consumer fell behind during the run and caught up about two minutes after it.
-- **Production** numbers will be different: shared CPU, database and broker in other data centres,
-  TLS. Run the same script against the production URL and fill in the row (see below).
+- **No event lost under load:** counting every load run made on that database, 48,526 outbox events =
+  48,526 processed messages = 48,526 notifications, nothing in the dead letter queue. Right after the
+  last run no event was waiting in the outbox, but about 12,600 messages were still queued for the
+  single notification consumer, which then worked through all of them.
+- **Render's free plan has 0.1 CPU, a tenth of the CPU used above**, so production will be much slower.
+  The same image limited to `--cpus=0.1` locally (2026-12-04, 10 virtual users, no warm-up): p95 4.8 s
+  for `POST /bookings` and 3.2 s for `GET /slots`, 0 errors. Start-up times are under [Deploy](#deploy).
 
 ```bash
-# Local: start the image (see "Run with Docker"), then
+# Local: start the image (see "Run with Docker") with --cpus=1 added, run this once to warm up, then
+# again to measure. (The measured run had k6 and the API on one Docker network, not through the host.)
 docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 -e DURATION=60s grafana/k6 run - < load-test/booking.js
 # Production (creates throwaway accounts and bookings there):
 docker run --rm -i -e BASE_URL=https://<render-service>.onrender.com -e DURATION=60s grafana/k6 run - < load-test/booking.js
@@ -224,8 +227,17 @@ Production runs the same Docker image on Render's free tier
 - **`/actuator/prometheus` is not exposed in production.** ADR 0008 lists the ways to collect the
   metrics (private port, credentials, or OTLP push).
 - **The free instance sleeps after 15 minutes without traffic**, and the outbox relay and the
-  notification consumer sleep with it: events wait in the outbox until a request wakes the instance
-  (cold start of roughly 30 s or more). Nothing is lost; notifications are delayed.
+  notification consumer sleep with it: events wait in the outbox until a request wakes the instance.
+  Nothing is lost; notifications are delayed.
+- **Waking up is slow on 0.1 CPU.** Process start to ready, same image, measured locally on 2026-12-04:
+
+  | CPU | Configuration | Start-up |
+  |---|---|---|
+  | 0.1 | as shipped | **306 s** |
+  | 0.1 | `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` | 158 s |
+  | 0.1 | `OTEL_JAVAAGENT_ENABLED=false` (no traces) | 191 s |
+  | 0.1 | both | 91 s |
+  | 0.5 | as shipped | 56 s |
 
 ## Bookings
 

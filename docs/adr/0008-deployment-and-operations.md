@@ -8,8 +8,8 @@
 ## Context
 
 The project must run publicly so a reviewer can call the API and open Swagger, at no cost and with
-no server to administer. Constraints of free tiers: one web instance with 512 MB of memory and a
-shared CPU that sleeps after 15 minutes without traffic; managed PostgreSQL and RabbitMQ with few
+no server to administer. Constraints of free tiers: one web instance with 512 MB of memory and
+0.1 CPU that sleeps after 15 minutes without traffic; managed PostgreSQL and RabbitMQ with few
 connections. Secrets (JWT key, database and broker passwords, tracing credentials) must never be in
 the repository.
 
@@ -38,7 +38,7 @@ variable `RENDER_DEPLOY_ENABLED` is `true`, so it stays off until the owner sets
 - Outside the heap the app needs about 300 MB under load (Native Memory Tracking: metaspace ~120 MB,
   JIT code 45–85 MB, symbols ~45 MB, the rest threads and GC). The OpenTelemetry agent is a large part
   of it: it instruments thousands of classes.
-- With `-XX:MaxRAMPercentage=75` (the first plan) the container peaked at ~498 MiB of 512 under load:
+- With `-XX:MaxRAMPercentage=75` (the first plan) the container peaked at ~494 MiB of 512 under load:
   the heap was not even full, and a heap allowed to grow to 384 MB plus ~300 MB outside it would get
   the process killed by the platform.
 - Chosen: `-XX:MaxRAMPercentage=40` (205 MB heap), `-XX:ReservedCodeCacheSize=64m`,
@@ -80,7 +80,8 @@ No option is configured and no credential is created: that choice is the owner's
 - No credentials in the repository, the image or the logs; rotating one is a change in Render's
   dashboard and a redeploy.
 - **The instance sleeps** after 15 minutes without HTTP traffic. The first request after that waits
-  for a cold start (container start plus ~20 s of Spring and agent startup). While it sleeps,
+  for a cold start. At 0.1 CPU that took 306 s in a local test with the same limit (27 s at 1 CPU);
+  README "Deploy" compares ways to shorten it, none of them applied yet. While it sleeps,
   **the outbox relay and the notification consumer sleep too**: events written just before stay in
   the outbox and messages stay in the queue until the next request wakes the instance. Nothing is
   lost (outbox and durable queue), only delayed.
