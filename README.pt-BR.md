@@ -13,6 +13,8 @@ ao mesmo tempo e exatamente um consegue:
 
 ![scripts/race.sh: 20 reservas simultâneas para um horário, 1 x 201 Created, 19 x 409 Conflict, 1 reserva confirmada](docs/images/race.gif)
 
+*Gravado localmente, com Docker.*
+
 Abra **https://slotguard-bygh.onrender.com**, que leva ao Swagger UI. É uma instância gratuita,
 acordada em dias úteis das 7h às 20h no horário de Brasília; fora disso, a primeira requisição pode
 levar uns 2 minutos enquanto ela sobe, então abra antes
@@ -38,9 +40,20 @@ Swagger, use **Try it out** em cada operação:
    A resposta é `201 Created`. Envie de novo: `409 Conflict`, `slot-already-taken`.
    `GET /api/v1/customers/me/bookings` lista as suas reservas.
 
-A corrida do GIF, no seu terminal (bash e curl). Ela cria contas descartáveis em produção (um
-profissional e 20 clientes), como o [teste de carga](#latência-sob-carga-k6), e a preparação leva um
-ou dois minutos na instância gratuita:
+A corrida do GIF, na sua máquina (Java 21, Docker, bash e curl; Git Bash no Windows). Suba o app,
+que sobe o Postgres e o RabbitMQ do `compose.yaml` (veja [Rodar localmente](#rodar-localmente)), e
+rode a corrida em outro terminal:
+
+```bash
+cp .env.example .env              # depois defina JWT_SECRET (openssl rand -base64 32)
+./mvnw spring-boot:run            # a API em http://localhost:8080
+scripts/race.sh                   # em outro terminal; BASE_URL padrão é http://localhost:8080
+```
+
+Contra a produção, ela cria contas descartáveis lá (um profissional e 20 clientes), como o
+[teste de carga](#latência-sob-carga-k6), e a preparação leva um ou dois minutos. Com 0,1 CPU no plano
+gratuito, algumas requisições podem ficar sem resposta e aparecer como "No response"; o que vale é a
+contagem de 201 e de reservas confirmadas:
 
 ```bash
 BASE_URL=https://slotguard-bygh.onrender.com scripts/race.sh
@@ -331,12 +344,13 @@ BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
 ```
 
 O GIF é gravado com o [VHS](https://github.com/charmbracelet/vhs) no Docker, a partir de
-`docs/demo/race.tape` (o `docs/demo/Dockerfile` acrescenta o curl à imagem do VHS). Contra a produção,
-ele cria as mesmas contas descartáveis que o `scripts/race.sh`:
+`docs/demo/race.tape` (o `docs/demo/Dockerfile` acrescenta o curl à imagem do VHS), contra o app
+rodando localmente, como acima. O `BASE_URL` pode apontar para outro lugar; o tape cria as mesmas
+contas descartáveis que o `scripts/race.sh` onde quer que aponte:
 
 ```bash
 docker build -t slotguard-vhs docs/demo
-docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+docker run --rm -v "$PWD:/vhs" -e BASE_URL=http://host.docker.internal:8080 slotguard-vhs docs/demo/race.tape
 ```
 
 No Git Bash (Windows), coloque `MSYS_NO_PATHCONV=1` antes do `docker run` e use `"$(pwd -W):/vhs"`.

@@ -1,12 +1,12 @@
 # Records docs/images/race.gif: twenty customers try to book the same slot at the same instant.
 #
 # From the repository root, with BASE_URL pointing at the API to race against (it creates throwaway
-# accounts there, see scripts/race.sh):
+# accounts there, see scripts/race.sh). The committed GIF was recorded against a local instance:
 #   docker build -t slotguard-vhs docs/demo
-#   docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+#   docker run --rm -v "$PWD:/vhs" -e BASE_URL=http://host.docker.internal:8080 slotguard-vhs docs/demo/race.tape
 # (Git Bash on Windows: prefix with MSYS_NO_PATHCONV=1 and use "$(pwd -W):/vhs".)
 #
-# The setup runs hidden first; on the free instance it takes a minute or two (BCrypt on 0.1 CPU).
+# The setup runs hidden first: seconds locally, a minute or two on the free instance (BCrypt on 0.1 CPU).
 
 Output docs/images/race.gif
 

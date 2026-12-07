@@ -13,6 +13,8 @@ and exactly one wins:
 
 ![scripts/race.sh: 20 simultaneous bookings for one slot, 1 x 201 Created, 19 x 409 Conflict, 1 confirmed booking](docs/images/race.gif)
 
+*Recorded locally with Docker.*
+
 Open **https://slotguard-bygh.onrender.com**, which goes to the Swagger UI. It is a free instance,
 awake on weekdays from 07:00 to 20:00 Brasília time; at other times the first request may take about
 2 minutes while it starts, so open
@@ -38,9 +40,20 @@ Swagger, use **Try it out** on each operation:
    The answer is `201 Created`. Send it again: `409 Conflict`, `slot-already-taken`.
    `GET /api/v1/customers/me/bookings` lists your bookings.
 
-The race in the GIF, from your own terminal (bash and curl). It creates throwaway accounts in
-production (one provider and 20 customers), like the [load test](#latency-under-load-k6), and its
-setup takes a minute or two on the free instance:
+The race in the GIF, on your machine (Java 21, Docker, bash and curl; Git Bash on Windows). Start
+the app, which brings up Postgres and RabbitMQ from `compose.yaml` (see [Run locally](#run-locally)),
+then run the race in another terminal:
+
+```bash
+cp .env.example .env              # then set JWT_SECRET (openssl rand -base64 32)
+./mvnw spring-boot:run            # the API on http://localhost:8080
+scripts/race.sh                   # in another terminal; BASE_URL defaults to http://localhost:8080
+```
+
+Against production instead, it creates throwaway accounts there (one provider and 20 customers), like
+the [load test](#latency-under-load-k6), and its setup takes a minute or two. On the free plan's
+0.1 CPU some requests may get no answer and show up as "No response"; what counts is the number of
+201s and of confirmed bookings:
 
 ```bash
 BASE_URL=https://slotguard-bygh.onrender.com scripts/race.sh
@@ -319,12 +332,13 @@ BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
 ```
 
 The GIF is recorded with [VHS](https://github.com/charmbracelet/vhs) in Docker from
-`docs/demo/race.tape` (`docs/demo/Dockerfile` adds curl to the VHS image). Against production it
-creates the same throwaway accounts as `scripts/race.sh`:
+`docs/demo/race.tape` (`docs/demo/Dockerfile` adds curl to the VHS image), against the app running
+locally as above. `BASE_URL` can point elsewhere; the tape creates the same throwaway accounts as
+`scripts/race.sh` wherever it points:
 
 ```bash
 docker build -t slotguard-vhs docs/demo
-docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+docker run --rm -v "$PWD:/vhs" -e BASE_URL=http://host.docker.internal:8080 slotguard-vhs docs/demo/race.tape
 ```
 
 On Git Bash (Windows), put `MSYS_NO_PATHCONV=1` before `docker run` and use `"$(pwd -W):/vhs"`.
