@@ -170,6 +170,7 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 
 ## Milestones
 
-M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers: code, config and local numbers ✅; first production deploy
-and production k6 numbers pending (owner's steps).
+M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers ✅
+(live at https://slotguard-bygh.onrender.com since 2026-12-07; production k6 numbers in the README).
+Still the owner's: `docs/images/trace.png`, and the GitHub secret/variable that turn on the CI deploy job.
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
