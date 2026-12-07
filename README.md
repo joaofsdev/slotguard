@@ -6,8 +6,9 @@
 even under concurrent requests, and no booking notification is lost, even when the message broker
 is down.**
 
-- **Production:** `https://<render-service>.onrender.com` *(placeholder until the first deploy)*
-- **Swagger UI:** `https://<render-service>.onrender.com/swagger-ui.html` *(placeholder)*
+- **Production:** https://slotguard-bygh.onrender.com (free instance: after 15 idle minutes it
+  sleeps, and the first request waits about 2 minutes while it starts)
+- **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
 Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
@@ -86,12 +87,12 @@ Every number below was measured, with its date, environment and the command that
 | Environment | Date | `POST /bookings` p95 | `GET /slots` p95 | Requests | Errors |
 |---|---|---|---|---|---|
 | Local Docker, 512 MB / 1 CPU | 2026-12-02 | **111 ms** | **80 ms** | 25,784 (203/s) | 0 |
-| Production (Render free + Neon + CloudAMQP) | *not measured yet* | *TBD* | *TBD* | *TBD* | *TBD* |
+| Production (Render free + Neon + CloudAMQP) | 2026-12-07 | **1.99 s** | **796 ms** | 1,765 (11/s) | 0 |
 
 - **Local:** the production image (`SPRING_PROFILES_ACTIVE=prod`, OpenTelemetry agent on, Hikari pool
-  of 5) in `docker run --memory=512m --cpus=1`, PostgreSQL 16 and RabbitMQ from `compose.yaml`, on a
-  Windows 11 machine with Docker Desktop. k6 2.4.0 in a container on the same Docker network, 10
-  virtual users, 60 s per scenario, after a discarded 30 s warm-up run. Every booking is a different
+  of 5) in `docker run --memory=512m --cpus=1`, PostgreSQL 16 (what `compose.yaml` used then) and
+  RabbitMQ from `compose.yaml`, on a Windows 11 machine with Docker Desktop. k6 2.4.0 in a container
+  on the same Docker network, 10 virtual users, 60 s per scenario, after a discarded 30 s warm-up run. Every booking is a different
   slot (no conflicts); slots are queried for a random provider and day.
 - **Memory** of that container under the load: peak 447 MiB of 512, no restart. With the first plan's
   `-XX:MaxRAMPercentage=75` it peaked at ~494 MiB, too close to the limit; the reasons and the chosen
@@ -104,13 +105,20 @@ Every number below was measured, with its date, environment and the command that
   The same image limited to `--cpus=0.1` locally, with the production JIT setting (2026-12-04, 10
   virtual users, 60 s per scenario, no warm-up): p95 3.7 s for `POST /bookings` and 1.2 s for
   `GET /slots`, 0 errors. With the full JIT: 4.8 s and 3.2 s. Start-up times are under [Deploy](#deploy).
+- **Production:** https://slotguard-bygh.onrender.com on Render's free plan (0.1 CPU, 512 MB, C1 only),
+  region Virginia, with Neon PostgreSQL 18 and CloudAMQP in us-east-1; traces to Grafana Cloud.
+  k6 2.4.0 in Docker on the development machine, over the internet: 10 virtual users, 60 s per scenario, instance already
+  awake, no warm-up run. 524 bookings (all `201`) and 1,181 slot queries (all `200`); the other 60
+  requests are the script's setup. Medians: 1.10 s and 495 ms. Every number includes the trip from the
+  client to Render: a request that does nothing (`/actuator/health/liveness`) took about 0.18 s from
+  there. Production was faster than the local `--cpus=0.1` run above; the reason was not measured.
 
 ```bash
 # Local: start the image (see "Run with Docker") with --cpus=1 added, run this once to warm up, then
 # again to measure. (The measured run had k6 and the API on one Docker network, not through the host.)
 docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 -e DURATION=60s grafana/k6 run - < load-test/booking.js
 # Production (creates throwaway accounts and bookings there):
-docker run --rm -i -e BASE_URL=https://<render-service>.onrender.com -e DURATION=60s grafana/k6 run - < load-test/booking.js
+docker run --rm -i -e BASE_URL=https://slotguard-bygh.onrender.com -e DURATION=60s grafana/k6 run - < load-test/booking.js
 ```
 
 Wake the service first (one request to `/actuator/health`), or the cold start lands in the first
@@ -119,7 +127,7 @@ scenario. `VUS` (default 10) and `DURATION` (default 30s per scenario) are envir
 ### Double booking: 50 simultaneous requests for one slot
 
 Measured on the development machine (Windows 11, Docker Desktop, PostgreSQL 16 in Testcontainers,
-HikariCP pool of 10 connections) on 2026-12-02.
+the version the tests used then, HikariCP pool of 10 connections) on 2026-12-02.
 
 | Code | `booking_no_overlap` | Confirmed bookings for the slot | Responses |
 |---|---|---|---|
@@ -243,6 +251,9 @@ Production runs the same Docker image on Render's free tier
   | 0.1 | full JIT, `OTEL_JAVAAGENT_ENABLED=false` (no traces) | 191 s |
   | 0.1 | C1 only, no agent | 91 s |
   | 0.5 | full JIT | 56 s |
+
+  On Render itself, the first start (empty database, 11 migrations applied in 0.7 s) had the web
+  server listening 128 s after the JVM started (deploy log, 2026-12-07).
 
 ## Bookings
 

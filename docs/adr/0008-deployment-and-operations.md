@@ -1,6 +1,6 @@
 # ADR 0008: Deploy on Render's free tier with managed Postgres, broker and tracing
 
-- **Status:** Accepted (configuration ready; the first deploy is still to be done by the owner)
+- **Status:** Accepted; deployed on 2026-12-07 (https://slotguard-bygh.onrender.com)
 - **Date:** 2026-12-02
 - **Code:** `Dockerfile`, `render.yaml`, `.github/workflows/ci.yml` (jobs `image`, `deploy`),
   `application.yml` (management), `application-prod.yml`
@@ -92,7 +92,8 @@ No option is configured and no credential is created: that choice is the owner's
 - No credentials in the repository, the image or the logs; rotating one is a change in Render's
   dashboard and a redeploy.
 - **The instance sleeps** after 15 minutes without HTTP traffic. The first request after that waits
-  for a cold start: about 2.5 minutes at 0.1 CPU in a local test. While it sleeps,
+  for a cold start: about 2.5 minutes at 0.1 CPU in a local test; on Render the first start had the
+  web server listening after 128 s. While it sleeps,
   **the outbox relay and the notification consumer sleep too**: events written just before stay in
   the outbox and messages stay in the queue until the next request wakes the instance. Nothing is
   lost (outbox and durable queue), only delayed.
