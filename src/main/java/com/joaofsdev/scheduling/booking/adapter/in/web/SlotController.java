@@ -32,7 +32,7 @@ class SlotController {
             @PathVariable String slug,
             @RequestParam UUID offeringId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
-            @Parameter(example = "2030-01-08") LocalDate date) {
+            @Parameter(example = "2030-01-07") LocalDate date) {
         return SlotsResponse.from(slots.findFreeSlots(slug, offeringId, date));
     }
 }

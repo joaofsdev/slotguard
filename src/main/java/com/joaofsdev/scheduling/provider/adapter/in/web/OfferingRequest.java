@@ -13,14 +13,14 @@ import java.math.BigDecimal;
 /** Body of POST and PUT /providers/me/offerings. */
 record OfferingRequest(
         @NotBlank @Size(max = 120)
-        @Schema(example = "Personal training session")
+        @Schema(example = "Haircut")
         String name,
 
         @NotNull @Min(15) @Max(720)
-        @Schema(example = "60", description = "Multiple of 15 minutes (422 invalid-offering-duration otherwise)")
+        @Schema(example = "30", description = "Multiple of 15 minutes (422 invalid-offering-duration otherwise)")
         Integer durationMinutes,
 
         @NotNull @DecimalMin("0.00") @Digits(integer = 10, fraction = 2)
-        @Schema(example = "150.00")
+        @Schema(example = "50.00")
         BigDecimal price) {
 }
