@@ -40,6 +40,8 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // "/" only redirects to the Swagger UI (RootRedirectController).
+                        .requestMatchers(HttpMethod.GET, "/").permitAll()
                         .requestMatchers("/actuator/health/**", "/v3/api-docs/**", "/swagger-ui/**",
                                 "/swagger-ui.html").permitAll()
                         // Counters and timings only, no personal data. Not exposed in production by
@@ -48,8 +50,7 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers("/api/v1/providers/me/**").hasRole("PROVIDER")
-                        .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/slots").permitAll()
-                        .requestMatchers("/api/v1/customers/me/**").hasRole("CUSTOMER")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/slots").permitAll()                        .requestMatchers("/api/v1/customers/me/**").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.POST, "/api/v1/bookings").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.GET, "/api/v1/bookings/*").hasAnyRole("CUSTOMER", "PROVIDER")
                         // Cancel: both roles; whether this user owns the booking is checked in the use case.
