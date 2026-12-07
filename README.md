@@ -4,13 +4,53 @@
 
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
+## Try it in 2 minutes
+
+Two customers can never book the same slot, not even at the same instant. Here 20 of them try at once
+and exactly one wins:
+
+![scripts/race.sh: 20 simultaneous bookings for one slot, 1 x 201 Created, 19 x 409 Conflict, 1 confirmed booking](docs/images/race.gif)
+
+Open **https://slotguard-bygh.onrender.com**, which goes to the Swagger UI. It is a free instance,
+awake on weekdays from 07:00 to 20:00 Brasília time; at other times the first request may take about
+2 minutes while it starts, so open
+[`/actuator/health`](https://slotguard-bygh.onrender.com/actuator/health) first to wake it. In
+Swagger, use **Try it out** on each operation:
+
+1. **Create a customer and log in.** In *Authentication*, `POST /api/v1/auth/register` with this body.
+   **Change the e-mail** to one of your own, such as `your-name+slotguard@example.com`: each e-mail
+   registers only once, and nothing is ever sent to it.
+   ```json
+   {"email": "your-name+slotguard@example.com", "password": "correct-horse-battery", "role": "CUSTOMER", "name": "Your Name"}
+   ```
+   Then `POST /api/v1/auth/login` with the same e-mail and password, copy `accessToken`, click
+   **Authorize** (top right), paste it and close the dialog.
+2. **Find a free slot.** In *Public catalogue*, `GET /api/v1/providers/{slug}/offerings` with slug
+   `demo-barber`, and copy the `id` of "Haircut". In *Slots*, `GET /api/v1/providers/{slug}/slots` with
+   slug `demo-barber`, that id as `offeringId` and a `date` such as tomorrow (`YYYY-MM-DD`); copy one
+   `startAt`.
+3. **Book it.** In *Bookings*, `POST /api/v1/bookings`:
+   ```json
+   {"offeringId": "paste the Haircut id", "startAt": "paste the startAt"}
+   ```
+   The answer is `201 Created`. Send it again: `409 Conflict`, `slot-already-taken`.
+   `GET /api/v1/customers/me/bookings` lists your bookings.
+
+The race in the GIF, from your own terminal (bash and curl). It creates throwaway accounts in
+production (one provider and 20 customers), like the [load test](#latency-under-load-k6), and its
+setup takes a minute or two on the free instance:
+
+```bash
+BASE_URL=https://slotguard-bygh.onrender.com scripts/race.sh
+```
+
 **A scheduling API for independent professionals where two customers can never book the same slot,
 even under concurrent requests, and no booking notification is lost, even when the message broker
 is down.**
 
-- **Production:** https://slotguard-bygh.onrender.com (free instance: kept awake on weekdays from
-  07:00 to 20:00 Brasília time; at other times the first request may wait about 2 minutes while it
-  starts, see [Deploy](#deploy))
+- **Production:** https://slotguard-bygh.onrender.com opens the Swagger UI (free instance: kept
+  awake on weekdays from 07:00 to 20:00 Brasília time; at other times the first request may wait
+  about 2 minutes while it starts, see [Deploy](#deploy))
 - **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
@@ -265,6 +305,29 @@ Production runs the same Docker image on Render's free tier
 
   On Render itself, the first start (empty database, 11 migrations applied in 0.7 s) had the web
   server listening 128 s after the JVM started (deploy log, 2026-12-07).
+
+### Demo data and the race GIF
+
+`scripts/seed-demo.sh` creates the demo provider of [Try it in 2 minutes](#try-it-in-2-minutes)
+through the public API (bash and curl): `demo-barber`, a 30-minute "Haircut" and availability every
+day 08:00–20:00 in `America/Sao_Paulo`. Running it again changes nothing. Its password comes from the
+environment, never from the repository; `read -s` keeps it out of the shell history:
+
+```bash
+read -rsp 'Demo provider password: ' DEMO_PROVIDER_PASSWORD && export DEMO_PROVIDER_PASSWORD
+BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
+```
+
+The GIF is recorded with [VHS](https://github.com/charmbracelet/vhs) in Docker from
+`docs/demo/race.tape` (`docs/demo/Dockerfile` adds curl to the VHS image). Against production it
+creates the same throwaway accounts as `scripts/race.sh`:
+
+```bash
+docker build -t slotguard-vhs docs/demo
+docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+```
+
+On Git Bash (Windows), put `MSYS_NO_PATHCONV=1` before `docker run` and use `"$(pwd -W):/vhs"`.
 
 ## Bookings
 

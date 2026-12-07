@@ -4,13 +4,53 @@
 
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
+## Teste em 2 minutos
+
+Dois clientes nunca conseguem reservar o mesmo horário, nem no mesmo instante. Aqui 20 deles tentam
+ao mesmo tempo e exatamente um consegue:
+
+![scripts/race.sh: 20 reservas simultâneas para um horário, 1 x 201 Created, 19 x 409 Conflict, 1 reserva confirmada](docs/images/race.gif)
+
+Abra **https://slotguard-bygh.onrender.com**, que leva ao Swagger UI. É uma instância gratuita,
+acordada em dias úteis das 7h às 20h no horário de Brasília; fora disso, a primeira requisição pode
+levar uns 2 minutos enquanto ela sobe, então abra antes
+[`/actuator/health`](https://slotguard-bygh.onrender.com/actuator/health) para acordá-la. No
+Swagger, use **Try it out** em cada operação:
+
+1. **Crie um cliente e faça login.** Em *Authentication*, `POST /api/v1/auth/register` com este corpo.
+   **Troque o e-mail** por um seu, como `seu-nome+slotguard@example.com`: cada e-mail se cadastra uma
+   vez só, e nada é enviado para ele.
+   ```json
+   {"email": "seu-nome+slotguard@example.com", "password": "correct-horse-battery", "role": "CUSTOMER", "name": "Seu Nome"}
+   ```
+   Depois, `POST /api/v1/auth/login` com o mesmo e-mail e senha, copie o `accessToken`, clique em
+   **Authorize** (no alto, à direita), cole e feche a janela.
+2. **Ache um horário livre.** Em *Public catalogue*, `GET /api/v1/providers/{slug}/offerings` com slug
+   `demo-barber`, e copie o `id` do "Haircut". Em *Slots*, `GET /api/v1/providers/{slug}/slots` com
+   slug `demo-barber`, esse id como `offeringId` e uma `date`, por exemplo amanhã (`AAAA-MM-DD`);
+   copie um `startAt`.
+3. **Reserve.** Em *Bookings*, `POST /api/v1/bookings`:
+   ```json
+   {"offeringId": "cole o id do Haircut", "startAt": "cole o startAt"}
+   ```
+   A resposta é `201 Created`. Envie de novo: `409 Conflict`, `slot-already-taken`.
+   `GET /api/v1/customers/me/bookings` lista as suas reservas.
+
+A corrida do GIF, no seu terminal (bash e curl). Ela cria contas descartáveis em produção (um
+profissional e 20 clientes), como o [teste de carga](#latência-sob-carga-k6), e a preparação leva um
+ou dois minutos na instância gratuita:
+
+```bash
+BASE_URL=https://slotguard-bygh.onrender.com scripts/race.sh
+```
+
 **Uma API de agendamento para profissionais autônomos em que dois clientes nunca conseguem reservar
 o mesmo horário, mesmo com requisições simultâneas, e nenhuma notificação de agendamento se perde,
 mesmo com o broker de mensagens fora do ar.**
 
-- **Produção:** https://slotguard-bygh.onrender.com (instância gratuita: fica acordada em dias úteis,
-  das 7h às 20h no horário de Brasília; fora disso, a primeira requisição pode esperar uns 2 minutos
-  enquanto ela sobe, veja [Deploy](#deploy))
+- **Produção:** https://slotguard-bygh.onrender.com abre o Swagger UI (instância gratuita: fica
+  acordada em dias úteis, das 7h às 20h no horário de Brasília; fora disso, a primeira requisição
+  pode esperar uns 2 minutos enquanto ela sobe, veja [Deploy](#deploy))
 - **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
@@ -277,6 +317,29 @@ A produção roda a mesma imagem Docker no plano gratuito do Render
 
   No próprio Render, a primeira inicialização (banco vazio, 11 migrações aplicadas em 0,7 s) teve o
   servidor web escutando 128 s depois de a JVM iniciar (log do deploy, 2026-12-07).
+
+### Dados de demonstração e o GIF da corrida
+
+`scripts/seed-demo.sh` cria o profissional de demonstração do [Teste em 2 minutos](#teste-em-2-minutos)
+pela API pública (bash e curl): `demo-barber`, um "Haircut" de 30 minutos e disponibilidade todos os
+dias, das 8h às 20h em `America/Sao_Paulo`. Rodar de novo não muda nada. A senha vem do ambiente,
+nunca do repositório; o `read -s` a deixa fora do histórico do shell:
+
+```bash
+read -rsp 'Demo provider password: ' DEMO_PROVIDER_PASSWORD && export DEMO_PROVIDER_PASSWORD
+BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
+```
+
+O GIF é gravado com o [VHS](https://github.com/charmbracelet/vhs) no Docker, a partir de
+`docs/demo/race.tape` (o `docs/demo/Dockerfile` acrescenta o curl à imagem do VHS). Contra a produção,
+ele cria as mesmas contas descartáveis que o `scripts/race.sh`:
+
+```bash
+docker build -t slotguard-vhs docs/demo
+docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+```
+
+No Git Bash (Windows), coloque `MSYS_NO_PATHCONV=1` antes do `docker run` e use `"$(pwd -W):/vhs"`.
 
 ## Agendamentos
 
