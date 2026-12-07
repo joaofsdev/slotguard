@@ -1,13 +1,16 @@
 # SlotGuard
 
+**English** · [Português](README.pt-BR.md)
+
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
 **A scheduling API for independent professionals where two customers can never book the same slot,
 even under concurrent requests, and no booking notification is lost, even when the message broker
 is down.**
 
-- **Production:** https://slotguard-bygh.onrender.com (free instance: after 15 idle minutes it
-  sleeps, and the first request waits about 2 minutes while it starts)
+- **Production:** https://slotguard-bygh.onrender.com (free instance: kept awake on weekdays from
+  07:00 to 20:00 Brasília time; at other times the first request may wait about 2 minutes while it
+  starts, see [Deploy](#deploy))
 - **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
@@ -92,8 +95,9 @@ Every number below was measured, with its date, environment and the command that
 - **Local:** the production image (`SPRING_PROFILES_ACTIVE=prod`, OpenTelemetry agent on, Hikari pool
   of 5) in `docker run --memory=512m --cpus=1`, PostgreSQL 16 (what `compose.yaml` used then) and
   RabbitMQ from `compose.yaml`, on a Windows 11 machine with Docker Desktop. k6 2.4.0 in a container
-  on the same Docker network, 10 virtual users, 60 s per scenario, after a discarded 30 s warm-up run. Every booking is a different
-  slot (no conflicts); slots are queried for a random provider and day.
+  on the same Docker network, 10 virtual users, 60 s per scenario, after a discarded 30 s warm-up
+  run. Every booking is a different slot (no conflicts); slots are queried for a random provider
+  and day.
 - **Memory** of that container under the load: peak 447 MiB of 512, no restart. With the first plan's
   `-XX:MaxRAMPercentage=75` it peaked at ~494 MiB, too close to the limit; the reasons and the chosen
   flags are in [ADR 0008](docs/adr/0008-deployment-and-operations.md).
@@ -107,8 +111,8 @@ Every number below was measured, with its date, environment and the command that
   `GET /slots`, 0 errors. With the full JIT: 4.8 s and 3.2 s. Start-up times are under [Deploy](#deploy).
 - **Production:** https://slotguard-bygh.onrender.com on Render's free plan (0.1 CPU, 512 MB, C1 only),
   region Virginia, with Neon PostgreSQL 18 and CloudAMQP in us-east-1; traces to Grafana Cloud.
-  k6 2.4.0 in Docker on the development machine, over the internet: 10 virtual users, 60 s per scenario, instance already
-  awake, no warm-up run. 524 bookings (all `201`) and 1,181 slot queries (all `200`); the other 60
+  k6 2.4.0 in Docker on the development machine, over the internet: 10 virtual users, 60 s per
+  scenario, instance already awake, no warm-up run. 524 bookings (all `201`) and 1,181 slot queries (all `200`); the other 60
   requests are the script's setup. Medians: 1.10 s and 495 ms. Every number includes the trip from the
   client to Render: a request that does nothing (`/actuator/health/liveness`) took about 0.18 s from
   there. Production was faster than the local `--cpus=0.1` run above; the reason was not measured.
@@ -229,7 +233,7 @@ Production runs the same Docker image on Render's free tier
   secrets. Nothing secret is in the repository or the image.
 - **Deploys happen only after a green build.** `.github/workflows/ci.yml` runs `./mvnw verify`,
   builds the image, then calls Render's deploy hook (`RENDER_DEPLOY_HOOK_URL` secret). The deploy job
-  is off until the repository variable `RENDER_DEPLOY_ENABLED` is `true`.
+  runs only while the repository variable `RENDER_DEPLOY_ENABLED` is `true` (it is, since 2026-12-07).
 - **Health:** Render checks `/actuator/health/readiness` (app + database). RabbitMQ is visible in
   `/actuator/health` but not part of readiness or liveness: with the broker down, bookings keep working
   and their events wait in the outbox.
@@ -238,6 +242,13 @@ Production runs the same Docker image on Render's free tier
 - **The free instance sleeps after 15 minutes without traffic**, and the outbox relay and the
   notification consumer sleep with it: events wait in the outbox until a request wakes the instance.
   Nothing is lost; notifications are delayed.
+- **Awake on weekdays, 07:00–20:00 Brasília time.** An external scheduler (cron-job.org) calls
+  `/actuator/health/liveness` every 10 minutes (`*/10 7-19 * * 1-5`, `America/Sao_Paulo`); liveness
+  does not touch the database. Not around the clock, because of the database's free plan: while the
+  app is awake the outbox relay queries the database every second, so Neon's compute never suspends,
+  and Neon's free plan has 100 compute-hours a month. Always on (about 186 hours at the smallest
+  compute) would use them up around the middle of the month and leave the API without a database
+  until the next one. These hours (about 13 a day, 23 weekdays at most) use at most about 75.
 - **Waking up is slow on 0.1 CPU, so production uses only the JVM's fast JIT compiler (C1):**
   `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` in `render.yaml`. Start-up drops from 291 s to **153 s**.
   The trade-off: code is less optimized, so under long sustained load the API would be slower than

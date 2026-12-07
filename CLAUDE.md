@@ -58,6 +58,8 @@ Rules enforced by `ArchitectureTest`:
 
 - Everything in English: code, commits (Conventional Commits), README, ADRs, **API error messages**
   (overrides the `novo-endpoint` skill, which says Portuguese). Chat with the owner in Portuguese.
+- The README has a full Portuguese translation, `README.pt-BR.md`. Every README change goes into both
+  in the same commit (same sections, numbers, commands and diagrams); ADRs stay English-only.
 - One service per aggregate implements that aggregate's input port (e.g. `OfferingService implements
   ManageOfferingsUseCase`), instead of one class per use case.
 - Errors: throw `ResourceNotFoundException` (404), `BusinessRuleException` (422), `ConflictException` (409),

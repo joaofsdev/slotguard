@@ -97,6 +97,14 @@ No option is configured and no credential is created: that choice is the owner's
   **the outbox relay and the notification consumer sleep too**: events written just before stay in
   the outbox and messages stay in the queue until the next request wakes the instance. Nothing is
   lost (outbox and durable queue), only delayed.
+- **Kept awake only on weekdays, 07:00–20:00 (America/Sao_Paulo)**, by an external scheduler
+  (cron-job.org, set up by the owner) calling `/actuator/health/liveness` every 10 minutes
+  (`*/10 7-19 * * 1-5`). Liveness, because it does not query the database. Not 24/7: while the app is
+  awake the outbox relay polls the database every second, so Neon's compute never reaches its
+  5-minute idle suspend, and the free plan has 100 CU-hours a month (400 hours at 0.25 CU). Always on
+  would need about 186 CU-hours and suspend the database around mid-month; 13 hours on at most 23
+  weekdays need at most about 75. Render's 750 free instance hours a month would cover 24/7 for this
+  one service.
 - One instance: no redundancy. The design already supports several (relay `SKIP LOCKED`, idempotent
   consumer, database-enforced rules), but the free tier does not.
 - Free tiers change their limits; the numbers in the README say when and where they were measured.
