@@ -255,7 +255,7 @@ desenvolvimento acima para ver as métricas.
 ./mvnw verify                     # testes unitários, de arquitetura (ArchUnit) e de integração (Testcontainers) + JaCoCo
 ```
 
-226 testes em 2026-12-02 (2 deles pulados: o experimento opcional descrito em [Números](#números)),
+234 testes em 2026-12-07 (2 deles pulados: o experimento opcional descrito em [Números](#números)),
 cerca de 1,5 minuto na máquina de desenvolvimento. Cobertura de linhas do JaCoCo 95%, de branches
 77% (relatório em `target/site/jacoco/index.html`). O Docker precisa estar rodando.
 

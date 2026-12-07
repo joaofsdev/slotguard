@@ -245,7 +245,7 @@ metrics.
 ./mvnw verify                     # unit, architecture (ArchUnit) and integration tests (Testcontainers) + JaCoCo
 ```
 
-226 tests on 2026-12-02 (2 of them skipped: the opt-in experiment described in [Numbers](#numbers)),
+234 tests on 2026-12-07 (2 of them skipped: the opt-in experiment described in [Numbers](#numbers)),
 about 1.5 minutes on the development machine. JaCoCo line coverage 95%, branch coverage 77%
 (report in `target/site/jacoco/index.html`). Docker must be running.
 
