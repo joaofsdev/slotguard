@@ -17,6 +17,10 @@ docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 grafana/k6 run -
 
 - Docker must be running for integration tests and for `spring-boot:run`.
 - Local secrets go in `.env` (git-ignored; template in `.env.example`). `JWT_SECRET` is required.
+  Every credential the owner provides (e.g. the Neon `SPRING_DATASOURCE_*` values) is kept only in
+  `.env`, with its key and an example in `.env.example`; never in tracked files, commits, logs or
+  terminal output. `.env` is read as properties: in bash read one key with
+  `grep '^KEY=' .env | cut -d= -f2-` (values with `&` break `source .env`).
 - Port 8080 is taken on the owner's machine: use `-Dspring-boot.run.arguments=--server.port=8081`.
 - CI: `.github/workflows/ci.yml` runs `./mvnw -B verify`, then builds the Docker image, then (only on
   `main`, only if the repo variable `RENDER_DEPLOY_ENABLED` is `true`) calls the Render deploy hook from
@@ -136,6 +140,7 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 
 ## Tests
 
+- PostgreSQL 18 everywhere: Neon (production), `compose.yaml` and Testcontainers. Change them together.
 - Integration tests extend `support.IntegrationTest`: real Postgres (Testcontainers, `@ServiceConnection`),
   real HTTP server on a random port (`baseUrl()`), tables truncated and `MutableClock` reset before each
   test (Monday 2030-01-07 12:00 UTC). Arrange data with `TestData` (SQL); `accessToken(id, role)` mints a
