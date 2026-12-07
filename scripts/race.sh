@@ -9,7 +9,8 @@
 # Usage:
 #   scripts/race.sh            # prepare, then fire
 #   scripts/race.sh prepare    # only create the accounts and pick the slot (saved in RACE_STATE)
-#   scripts/race.sh fire       # only fire, from the saved state (a recording can hide the setup)
+#   scripts/race.sh fire       # only fire, from the saved state (a recording can hide the setup);
+#                              # a BASE_URL given to fire must be the prepared one
 # Environment: BASE_URL (default http://localhost:8080), RACE_N (default 20),
 #              RACE_STATE (default ${TMPDIR:-/tmp}/slotguard-race.state).
 #
@@ -17,6 +18,7 @@
 # they are not spread out by process start-up) and GNU or BSD date.
 set -euo pipefail
 
+BASE_URL_GIVEN="${BASE_URL:-}" # empty when the caller did not set it
 BASE_URL="${BASE_URL:-http://localhost:8080}"
 API="${BASE_URL%/}/api/v1"
 RACE_N="${RACE_N:-20}"
@@ -116,6 +118,11 @@ fire() {
     [[ -f $RACE_STATE ]] || fail "no saved state in $RACE_STATE: run '$0 prepare' first"
     local provider_token offering_id slot_start slot_end slot_local
     API=$(grep '^API=' "$RACE_STATE" | cut -d= -f2-)
+    # fire always uses the prepared target. A BASE_URL given here must be that target, so a command
+    # line that names an environment (as in the recorded GIF) is never shown hitting another one.
+    if [[ -n $BASE_URL_GIVEN && "${BASE_URL_GIVEN%/}/api/v1" != "$API" ]]; then
+        fail "prepared against ${API%/api/v1}, not $BASE_URL_GIVEN: run '$0 prepare' with this BASE_URL"
+    fi
     provider_token=$(grep '^PROVIDER_TOKEN=' "$RACE_STATE" | cut -d= -f2-)
     offering_id=$(grep '^OFFERING_ID=' "$RACE_STATE" | cut -d= -f2-)
     slot_start=$(grep '^SLOT_START=' "$RACE_STATE" | cut -d= -f2-)
