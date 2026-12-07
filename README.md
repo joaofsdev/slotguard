@@ -319,13 +319,12 @@ BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
 ```
 
 The GIF is recorded with [VHS](https://github.com/charmbracelet/vhs) in Docker from
-`docs/demo/race.tape` (`docs/demo/Dockerfile` adds curl to the VHS image). The tape targets
-production and creates the same throwaway accounts as `scripts/race.sh`; wake the instance first
-with [`/actuator/health`](https://slotguard-bygh.onrender.com/actuator/health):
+`docs/demo/race.tape` (`docs/demo/Dockerfile` adds curl to the VHS image). Against production it
+creates the same throwaway accounts as `scripts/race.sh`:
 
 ```bash
 docker build -t slotguard-vhs docs/demo
-docker run --rm -v "$PWD:/vhs" slotguard-vhs docs/demo/race.tape
+docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
 ```
 
 On Git Bash (Windows), put `MSYS_NO_PATHCONV=1` before `docker run` and use `"$(pwd -W):/vhs"`.
