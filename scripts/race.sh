@@ -16,6 +16,11 @@
 #
 # Needs bash, curl 7.68+ (all bookings go out from one curl process with --parallel-immediate, so
 # they are not spread out by process start-up) and GNU or BSD date.
+#
+# Each booking has its own HTTP/1.1 connection (like separate customers, instead of HTTP/2 streams
+# sharing one connection) and at most 30 s. A booking that gets no HTTP response in that time, or
+# whose connection fails, is shown as "No response": on a small instance (Render's free plan has 0.1
+# CPU) some may. The verdict rests on the 201s and on the provider's agenda, never on those.
 set -euo pipefail
 
 BASE_URL_GIVEN="${BASE_URL:-}" # empty when the caller did not set it
@@ -139,6 +144,8 @@ fire() {
         ((i > 0)) && echo "next" >> "$config"
         cat >> "$config" << EOF
 url = "$API/bookings"
+http1.1
+max-time = 30
 request = "POST"
 header = "Content-Type: application/json"
 header = "Authorization: Bearer ${tokens[$i]}"
@@ -149,25 +156,33 @@ EOF
     done
 
     echo "Firing $n simultaneous bookings for the same slot ($slot_local $ZONE)..."
-    curl -s --parallel --parallel-immediate --parallel-max "$n" -K "$config" > "$WORK/codes" \
-        || fail "curl failed while firing"
+    # curl exits non-zero when any booking got no response; those are counted below, not fatal.
+    curl -s --parallel --parallel-immediate --parallel-max "$n" -K "$config" > "$WORK/codes" || true
 
-    # One line per response: the status and, for a refusal, its problem code ("409 slot-already-taken").
+    # One line per booking: the status and, for a refusal, its problem code ("409 slot-already-taken").
+    # Status 000 means no HTTP response (timeout or connection error), so there is no body to read.
     local code file type
     while read -r code file; do
-        type=$(field type "$(cat "$file")")
+        type=""
+        if [[ $code != 000 && -f $file ]]; then
+            type=$(field type "$(cat "$file")")
+        fi
         echo "$code ${type##*:}"
     done < <(tr -d '\r' < "$WORK/codes") > "$WORK/results" # curl on Windows ends lines with \r\n
-    local created conflicts conflict_codes
+    local created conflicts conflict_codes no_response
     created=$(grep -c '^201' "$WORK/results" || true)
     conflicts=$(grep -c '^409' "$WORK/results" || true)
     conflict_codes=$(grep '^409' "$WORK/results" | cut -d ' ' -f 2 | sort -u | paste -sd ',' - || true)
+    no_response=$((n - $(grep -c '^[1-9]' "$WORK/results" || true)))
 
     printf '201 Created   x %s\n' "$created"
-    printf '409 Conflict  x %s   (%s)\n' "$conflicts" "${conflict_codes//,/, }"
+    printf '409 Conflict  x %s%s\n' "$conflicts" "${conflict_codes:+   (${conflict_codes//,/, })}"
     # Anything else (a 503 temporarily-unavailable, say) is shown, never hidden.
-    grep -v '^201\|^409' "$WORK/results" | sort | uniq -c \
-        | awk '{printf "%s          x %s   (%s)\n", $2, $1, $3}' || true
+    { grep '^[1-9]' "$WORK/results" || true; } | { grep -v '^201\|^409' || true; } | sort | uniq -c \
+        | awk '{printf "%-14sx %s   (%s)\n", $2, $1, $3}'
+    if ((no_response > 0)); then
+        printf 'No response   x %s   (timeout or connection error)\n' "$no_response"
+    fi
 
     # Ask the provider's agenda how many bookings the slot really has.
     call GET "/providers/me/bookings?from=$slot_start&to=$slot_end&size=100" "$provider_token"
