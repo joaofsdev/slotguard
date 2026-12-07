@@ -130,14 +130,17 @@ Rules enforced by `ArchitectureTest`:
   `/actuator/prometheus` (exposed only in `dev`/`test`). Anything else needs a role.
 - Swagger request examples form one working flow (Monday 09:00-12:00 window, 30-minute "Haircut",
   booking at 10:00 local on 2030-01-07). `SwaggerExamplesIntegrationTest` books with them: change them together.
+- Swagger sections follow the tag list declared in `OpenApiConfig` (visitor's path first, provider-only
+  last; no `tagsSorter`). A new controller `@Tag` goes into that list too (`OpenApiTagsIntegrationTest`).
 - `scripts/*.sh`: bash + curl only (no jq), public API only, `BASE_URL` with a localhost default,
   secrets only from env vars and never on curl's command line. LF endings (`.gitattributes`) and the
   executable bit (`git update-index --chmod=+x`). They must also run in Git Bash, whose curl is a
   Windows program: `cygpath -m` for paths curl reads from a file or after `@`, and strip `\r` from
   `--write-out`. Lint with `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/scripts:/mnt" koalaman/shellcheck:stable /mnt/<file>`.
   `race.sh` and k6 create throwaway accounts wherever they run; say so next to any command that targets production.
-- `docs/images/race.gif` is recorded with VHS (`docs/demo/race.tape`, image in `docs/demo/Dockerfile`);
-  re-record it whenever `race.sh`'s output changes.
+- `docs/images/race.gif` is recorded with VHS (`docs/demo/race.tape`, image in `docs/demo/Dockerfile`)
+  against production, by the owner (it creates throwaway accounts there); re-record it whenever
+  `race.sh`'s output changes. To try the tape, record a copy pointed at a local instance elsewhere.
 - Do not add technology that was not asked for (Kafka, Redis, microservices, frontend). Suggest and wait.
 
 ## Advisory locks
