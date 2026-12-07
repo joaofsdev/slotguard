@@ -532,12 +532,11 @@ POST /api/v1/bookings                                  SERVER    (agent)
 └─ Transaction.commit
 ```
 
-<!-- Screenshot placeholder: docs/images/trace.png. To make it: run locally, create a booking,
-open Grafana (http://localhost:3000) → Explore → Tempo → TraceQL { name = "booking.create" },
-open the trace, expand the span tree, capture the window, save it as docs/images/trace.png and
-replace this comment with ![One booking, one trace](docs/images/trace.png). -->
+The same tree in production: a test booking on 2026-12-07, in Grafana Cloud (Tempo). The overview at
+the top shows the time line: the HTTP response ends first, then the relay publishes and the consumer
+writes the notification, all in the same trace (1.81 s, 36 spans).
 
-*Screenshot: to be added (`docs/images/trace.png`); the comment above in this file says how to make it.*
+![One booking, one trace: POST /api/v1/bookings through the outbox and RabbitMQ to the notification, in Grafana Cloud](docs/images/trace.png)
 
 - **Manual spans only where the agent cannot know:** `booking.create` and `outbox.relay`. Attributes
   are ids only, never an e-mail or a name. A refused booking (409, 422) is not an error of the system:
