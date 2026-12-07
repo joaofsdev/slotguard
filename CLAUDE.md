@@ -13,6 +13,8 @@ It is a portfolio project: the owner must be able to explain every line in an in
 docker compose up -d              # infrastructure only
 docker build -t slotguard .       # production image (prod profile, OTel agent, 512 MB JVM flags)
 docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 grafana/k6 run - < load-test/booking.js
+DEMO_PROVIDER_PASSWORD=... BASE_URL=http://localhost:8081 scripts/seed-demo.sh   # demo-barber (idempotent)
+BASE_URL=http://localhost:8081 scripts/race.sh   # N simultaneous bookings; exit 0 only for exactly one 201
 ```
 
 - Docker must be running for integration tests and for `spring-boot:run`.
@@ -123,6 +125,19 @@ Rules enforced by `ArchitectureTest`:
   in availability windows, interpreted in the provider's `ZoneId`.
 - Flyway owns the schema (`ddl-auto=validate`). Never edit an applied migration; add a new `V{n}__…sql`.
   Name every constraint. Use the `migracao-flyway` skill.
+- Public routes (no token) are only `GET /` (302 to Swagger UI), `GET /api/v1/providers/{slug}/slots`,
+  `GET /api/v1/providers/{slug}/offerings`, auth, health, the API docs and
+  `/actuator/prometheus` (exposed only in `dev`/`test`). Anything else needs a role.
+- Swagger request examples form one working flow (Monday 09:00-12:00 window, 30-minute "Haircut",
+  booking at 10:00 local on 2030-01-07). `SwaggerExamplesIntegrationTest` books with them: change them together.
+- `scripts/*.sh`: bash + curl only (no jq), public API only, `BASE_URL` with a localhost default,
+  secrets only from env vars and never on curl's command line. LF endings (`.gitattributes`) and the
+  executable bit (`git update-index --chmod=+x`). They must also run in Git Bash, whose curl is a
+  Windows program: `cygpath -m` for paths curl reads from a file or after `@`, and strip `\r` from
+  `--write-out`. Lint with `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/scripts:/mnt" koalaman/shellcheck:stable /mnt/<file>`.
+  `race.sh` and k6 create throwaway accounts wherever they run; say so next to any command that targets production.
+- `docs/images/race.gif` is recorded with VHS (`docs/demo/race.tape`, image in `docs/demo/Dockerfile`);
+  re-record it whenever `race.sh`'s output changes.
 - Do not add technology that was not asked for (Kafka, Redis, microservices, frontend). Suggest and wait.
 
 ## Advisory locks
@@ -173,6 +188,8 @@ Architecture decisions go in `docs/adr/NNNN-title.md` (context, decision, conseq
 ## Milestones
 
 M1 foundation ✅ · M2 auth ✅ · M3 booking + concurrency ✅ · M4 outbox + RabbitMQ ✅ · M5 observability ✅ · M6 deploy + numbers ✅
+· M7 reviewer experience ✅ (root → Swagger, public catalogue, working Swagger examples, seed and race scripts, GIF, "Try it in 2 minutes")
 (live at https://slotguard-bygh.onrender.com since 2026-12-07; production k6 numbers in the README).
-Still the owner's: `docs/images/trace.png`, and the GitHub secret/variable that turn on the CI deploy job.
+Still the owner's: running `scripts/seed-demo.sh` against production (with `DEMO_PROVIDER_PASSWORD`) and,
+optionally, re-recording the GIF against production.
 After each milestone: `./mvnw verify`, small Conventional Commits, push, `gh run watch`, then stop for review.
