@@ -30,11 +30,11 @@ public class TestcontainersConfiguration {
     private static final String RABBIT_ALIAS = "rabbitmq";
     private static final int PROXY_PORT = 8666; // first of the ports the Toxiproxy container exposes
 
-    /** Same major version as production (Neon) and compose.yaml. */
+    /** Same major version as production (Neon runs PostgreSQL 18) and compose.yaml. */
     @Bean
     @ServiceConnection
     PostgreSQLContainer<?> postgres() {
-        return new PostgreSQLContainer<>(DockerImageName.parse("postgres:16"));
+        return new PostgreSQLContainer<>(DockerImageName.parse("postgres:18"));
     }
 
     @Bean

@@ -10,7 +10,7 @@ is down.**
 - **Swagger UI:** `https://<render-service>.onrender.com/swagger-ui.html` *(placeholder)*
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
-Java 21 · Spring Boot 3.5 · PostgreSQL 16 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
+Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
 
 What it demonstrates, with tests that prove each point:
 - **Concurrency:** 50 simultaneous requests for one slot → exactly one `201`, 49 `409`. The database

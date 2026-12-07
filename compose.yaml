@@ -3,7 +3,8 @@
 # (./mvnw spring-boot:run), or manually with: docker compose up -d
 services:
   postgres:
-    image: postgres:16
+    # Same major version as production (Neon) and the tests (Testcontainers).
+    image: postgres:18
     environment:
       POSTGRES_DB: slotguard
       POSTGRES_USER: slotguard
@@ -11,7 +12,10 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      # From 18 on, the image keeps its data under /var/lib/postgresql/<major>/ and refuses a volume
+      # mounted at /var/lib/postgresql/data. A new volume, because PostgreSQL 18 cannot open the data
+      # files of the old "postgres-data" volume (PostgreSQL 16); that volume is left untouched.
+      - postgres18-data:/var/lib/postgresql
 
   rabbitmq:
     image: rabbitmq:3-management
@@ -28,4 +32,4 @@ services:
       - "4318:4318" # OTLP HTTP (default endpoint of the OpenTelemetry Java agent)
 
 volumes:
-  postgres-data:
+  postgres18-data:
