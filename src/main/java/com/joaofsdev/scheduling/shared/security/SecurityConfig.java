@@ -52,7 +52,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/providers/me/**").hasRole("PROVIDER")
                         .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/slots").permitAll()
                         // A provider's public catalogue. /providers/me/offerings matched the rule above.
-                        .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/offerings").permitAll()                        .requestMatchers("/api/v1/customers/me/**").hasRole("CUSTOMER")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/providers/*/offerings").permitAll()
+                        .requestMatchers("/api/v1/customers/me/**").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.POST, "/api/v1/bookings").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.GET, "/api/v1/bookings/*").hasAnyRole("CUSTOMER", "PROVIDER")
                         // Cancel: both roles; whether this user owns the booking is checked in the use case.
