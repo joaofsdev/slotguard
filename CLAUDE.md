@@ -139,8 +139,9 @@ Rules enforced by `ArchitectureTest`:
   `--write-out`. Lint with `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/scripts:/mnt" koalaman/shellcheck:stable /mnt/<file>`.
   `race.sh` and k6 create throwaway accounts wherever they run; say so next to any command that targets production.
 - `docs/images/race.gif` is recorded with VHS (`docs/demo/race.tape`, image in `docs/demo/Dockerfile`)
-  against production, by the owner (it creates throwaway accounts there); re-record it whenever
-  `race.sh`'s output changes. To try the tape, record a copy pointed at a local instance elsewhere.
+  against a local instance ("Recorded locally with Docker." under it in both READMEs); re-record it
+  whenever `race.sh`'s output changes. Production stayed out: on 0.1 CPU some of the 20 bookings got
+  no response (2026-12-07); `race.sh` now shows them as "No response" instead of aborting.
 - Do not add technology that was not asked for (Kafka, Redis, microservices, frontend). Suggest and wait.
 
 ## Advisory locks
