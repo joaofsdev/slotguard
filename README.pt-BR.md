@@ -331,12 +331,13 @@ BASE_URL=https://slotguard-bygh.onrender.com scripts/seed-demo.sh
 ```
 
 O GIF é gravado com o [VHS](https://github.com/charmbracelet/vhs) no Docker, a partir de
-`docs/demo/race.tape` (o `docs/demo/Dockerfile` acrescenta o curl à imagem do VHS). Contra a produção,
-ele cria as mesmas contas descartáveis que o `scripts/race.sh`:
+`docs/demo/race.tape` (o `docs/demo/Dockerfile` acrescenta o curl à imagem do VHS). O tape aponta para
+a produção e cria as mesmas contas descartáveis que o `scripts/race.sh`; acorde a instância antes
+pelo [`/actuator/health`](https://slotguard-bygh.onrender.com/actuator/health):
 
 ```bash
 docker build -t slotguard-vhs docs/demo
-docker run --rm -v "$PWD:/vhs" -e BASE_URL=https://slotguard-bygh.onrender.com slotguard-vhs docs/demo/race.tape
+docker run --rm -v "$PWD:/vhs" slotguard-vhs docs/demo/race.tape
 ```
 
 No Git Bash (Windows), coloque `MSYS_NO_PATHCONV=1` antes do `docker run` e use `"$(pwd -W):/vhs"`.
