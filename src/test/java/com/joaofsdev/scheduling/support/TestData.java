@@ -41,11 +41,16 @@ public class TestData {
 
     /** An active offering of the given duration. Returns its id. */
     public UUID offering(UUID providerId, int durationMinutes) {
+        return offering(providerId, "Session", durationMinutes);
+    }
+
+    /** An active offering with the given name and duration, price 100.00. Returns its id. */
+    public UUID offering(UUID providerId, String name, int durationMinutes) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO offering (id, provider_id, name, duration_minutes, price, created_at)
-                VALUES (?, ?, 'Session', ?, 100.00, ?)
-                """, id, providerId, durationMinutes, Timestamp.from(clock.instant()));
+                VALUES (?, ?, ?, ?, 100.00, ?)
+                """, id, providerId, name, durationMinutes, Timestamp.from(clock.instant()));
         return id;
     }
 

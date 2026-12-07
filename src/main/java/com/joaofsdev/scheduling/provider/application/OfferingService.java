@@ -1,18 +1,27 @@
 package com.joaofsdev.scheduling.provider.application;
 
+import com.joaofsdev.scheduling.provider.application.port.in.BrowseOfferingsQuery;
 import com.joaofsdev.scheduling.provider.application.port.in.ManageOfferingsUseCase;
 import com.joaofsdev.scheduling.provider.application.port.out.OfferingRepository;
 import com.joaofsdev.scheduling.provider.application.port.out.ProviderRepository;
 import com.joaofsdev.scheduling.provider.domain.Offering;
+import com.joaofsdev.scheduling.provider.domain.Provider;
 import com.joaofsdev.scheduling.shared.error.ResourceNotFoundException;
 import java.time.Clock;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/** Offerings: the provider's own management, and the public catalogue customers browse. */
 @Service
-public class OfferingService implements ManageOfferingsUseCase {
+public class OfferingService implements ManageOfferingsUseCase, BrowseOfferingsQuery {
+
+    /** Alphabetical, ignoring case; the id breaks ties so the order is always the same. */
+    private static final Comparator<Offering> BY_NAME = Comparator
+            .comparing(Offering::name, String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(Offering::id);
 
     private final ProviderRepository providers;
     private final OfferingRepository offerings;
@@ -29,6 +38,14 @@ public class OfferingService implements ManageOfferingsUseCase {
     public List<Offering> listActive(UUID providerId) {
         requireProvider(providerId);
         return offerings.findActiveByProvider(providerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<Offering> activeOfferingsOf(String slug) {
+        Provider provider = providers.findBySlug(slug)
+                .orElseThrow(() -> new ResourceNotFoundException("Provider", slug));
+        return offerings.findActiveByProvider(provider.id()).stream().sorted(BY_NAME).toList();
     }
 
     @Override

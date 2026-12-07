@@ -270,6 +270,7 @@ Production runs the same Docker image on Render's free tier
 
 | Endpoint | Who | What it does |
 |---|---|---|
+| `GET /api/v1/providers/{slug}/offerings` | anyone | The provider's active offerings (id, name, duration, price), by name |
 | `GET /api/v1/providers/{slug}/slots?offeringId=&date=` | anyone | Free start times of one local date |
 | `POST /api/v1/bookings` | CUSTOMER | Books `{offeringId, startAt}`; `201` with `Location: /api/v1/bookings/{id}` |
 | `GET /api/v1/bookings/{id}` | its customer or its provider | One booking |

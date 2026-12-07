@@ -282,6 +282,7 @@ A produção roda a mesma imagem Docker no plano gratuito do Render
 
 | Endpoint | Quem | O que faz |
 |---|---|---|
+| `GET /api/v1/providers/{slug}/offerings` | qualquer um | Os serviços ativos do profissional (id, nome, duração, preço), por nome |
 | `GET /api/v1/providers/{slug}/slots?offeringId=&date=` | qualquer um | Horários de início livres de uma data local |
 | `POST /api/v1/bookings` | CUSTOMER | Agenda `{offeringId, startAt}`; `201` com `Location: /api/v1/bookings/{id}` |
 | `GET /api/v1/bookings/{id}` | o cliente ou o profissional do agendamento | Um agendamento |
