@@ -2,6 +2,8 @@
 
 [English](README.md) · **Português**
 
+Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
+
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
 ## Teste em 2 minutos
@@ -53,8 +55,6 @@ mesmo com o broker de mensagens fora do ar.**
   pode esperar uns 2 minutos enquanto ela sobe, veja [Deploy](#deploy))
 - **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
-
-Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
 
 O que o projeto demonstra, com testes que provam cada ponto:
 - **Concorrência:** 50 requisições simultâneas para um horário → exatamente um `201` e 49 `409`. Quem

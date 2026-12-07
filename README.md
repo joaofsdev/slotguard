@@ -2,6 +2,8 @@
 
 **English** · [Português](README.pt-BR.md)
 
+Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
+
 [![CI](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml/badge.svg)](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
 
 ## Try it in 2 minutes
@@ -53,8 +55,6 @@ is down.**
   about 2 minutes while it starts, see [Deploy](#deploy))
 - **Swagger UI:** https://slotguard-bygh.onrender.com/swagger-ui.html
 - **CI:** [GitHub Actions](https://github.com/joaofsdev/slotguard/actions/workflows/ci.yml)
-
-Java 21 · Spring Boot 3.5 · PostgreSQL 18 · RabbitMQ · OpenTelemetry · Testcontainers · Docker
 
 What it demonstrates, with tests that prove each point:
 - **Concurrency:** 50 simultaneous requests for one slot → exactly one `201`, 49 `409`. The database
